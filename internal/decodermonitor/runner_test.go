@@ -47,19 +47,26 @@ func TestMailFailureRetryAndRestart(t *testing.T) {
 	if !strings.HasPrefix(sender.subject, "[DELAYED]") {
 		t.Fatal("old queued mail represented as current")
 	}
-	if err := r.deliver(t.Context(), at); err != nil {
+	// The retry deadline must survive a watchdog restart.
+	r.Store = reopenStore(t, &cfg, store)
+	s, err = r.Store.Snapshot()
+	if err != nil || len(s.Outbox) != 1 || s.Outbox[0].Attempts != 1 {
+		t.Fatalf("failed mail not persisted: %+v %v", s, err)
+	}
+	deadline := s.Outbox[0].NextAttempt
+	if err := r.deliver(t.Context(), deadline.Add(-time.Nanosecond)); err != nil {
 		t.Fatal(err)
 	}
 	if sender.calls != 1 {
-		t.Fatal("retry ignored backoff")
+		t.Fatal("retry after restart ignored the persisted backoff")
 	}
-	sender.err = nil
-	if err := r.deliver(t.Context(), at.Add(time.Minute)); err != nil {
+	sender.err, sender.subject = nil, ""
+	if err := r.deliver(t.Context(), deadline); err != nil {
 		t.Fatal(err)
 	}
-	s, err = store.Snapshot()
-	if err != nil || len(s.Outbox) != 0 || sender.calls != 2 {
-		t.Fatalf("accepted mail not acknowledged: %+v %v", s, err)
+	s, err = r.Store.Snapshot()
+	if err != nil || len(s.Outbox) != 0 || sender.calls != 2 || sender.subject != "[DELAYED] queued" {
+		t.Fatalf("queued mail not accepted at its deadline: subject=%q %+v %v", sender.subject, s, err)
 	}
 }
 
