@@ -227,6 +227,12 @@ func (e *Engine) starting(s *State, p *Probe, now time.Time) bool {
 	return (p.Active == "activating" || recent) && now.Sub(s.NotHealthySince) < seconds(e.Config.StartupGraceSeconds)
 }
 
+// foreignPCM reports an open playback device held by a process other than
+// the active decoder.
+func (p *Probe) foreignPCM() bool {
+	return p.Active == "active" && p.PCM.State != "closed" && p.PCM.State != "unavailable" && p.PCM.Owner != p.MainPID
+}
+
 func (e *Engine) playback(s *State, p *Probe, continuous, starting bool) (progress bool, fault string) {
 	unobserved := false
 	switch {
@@ -236,7 +242,7 @@ func (e *Engine) playback(s *State, p *Probe, continuous, starting bool) (progre
 		fault = "decoder service is not active"
 	case p.PCM.State == "unavailable":
 		unobserved = true
-	case p.PCM.State != "closed" && p.PCM.Owner != p.MainPID:
+	case p.foreignPCM():
 		// Another process holds the device, so its state says nothing about the decoder.
 		unobserved = true
 	case p.PCM.State != "RUNNING":
