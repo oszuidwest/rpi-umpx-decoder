@@ -115,7 +115,7 @@ func (p *Probe) unknownReason() string {
 		pcm = "playback PCM unavailable: " + p.PCMErr.Error()
 	case p.PCM.State == "unavailable":
 		pcm = "playback PCM unavailable"
-	case p.Active == "active" && p.PCM.State != "closed" && p.PCM.Owner != p.MainPID:
+	case p.foreignPCM():
 		pcm = fmt.Sprintf("playback PCM owner PID %d differs from decoder MainPID %d", p.PCM.Owner, p.MainPID)
 	}
 	// The same probe can confirm a service fault, so name that first.

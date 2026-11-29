@@ -214,7 +214,7 @@ func (r *Runner) ready(now time.Time) bool {
 // firstDeliverable skips real mail kept while send_mail is off: it waits for
 // delivery to be re-enabled without blocking previews or the heartbeat.
 func (r *Runner) firstDeliverable(outbox []Mail) int {
-	return slices.IndexFunc(outbox, func(m Mail) bool { return m.Preview || r.Config.SendMail })
+	return slices.IndexFunc(outbox, func(m Mail) bool { return r.Config.deliverable(&m) })
 }
 
 func (r *Runner) ping(ctx context.Context) {

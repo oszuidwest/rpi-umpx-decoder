@@ -2,12 +2,14 @@ package decodermonitor
 
 import (
 	"bytes"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"sync"
+	"syscall"
 )
 
 // transactionName is the in-progress state.json write. The exclusive
@@ -75,7 +77,7 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) load() (State, error) {
-	f, err := s.root.OpenFile("state.json", os.O_RDONLY|openNonblock, 0)
+	f, err := s.root.OpenFile("state.json", os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return State{Version: 1}, nil
 	}
@@ -88,10 +90,59 @@ func (s *Store) load() (State, error) {
 		return State{}, fmt.Errorf("watchdog state: %w", err)
 	}
 	var state State
-	if err := json.Unmarshal(data, &state); err != nil || state.Version != 1 || len(state.Outbox) > maxOutbox || len(state.DeadLetters) > maxDeadLetters {
-		return State{}, fmt.Errorf("watchdog state is corrupt or unsupported; refusing to discard it")
+	err = jsonv2.Unmarshal(data, &state, jsonv2.RejectUnknownMembers(true))
+	if err != nil {
+		// Decoder errors can quote local log messages kept in the state.
+		err = errors.New("not one JSON object without duplicate or unknown fields")
+	} else {
+		err = state.validate()
+	}
+	if err != nil {
+		return State{}, fmt.Errorf("watchdog state %s is corrupt or unsupported (%w); refusing to discard it: move the file aside to start fresh", filepath.Join(s.root.Name(), "state.json"), err)
 	}
 	return state, nil
+}
+
+// validate rejects a state that deliver or nextID would mishandle: a negative
+// attempt count breaks the retry backoff, and a reused mail ID makes delivery
+// remove the wrong mail.
+func (s *State) validate() error {
+	switch {
+	case s.Version != 1:
+		return fmt.Errorf("unsupported version %d", s.Version)
+	case len(s.Outbox) > 2*maxOutbox:
+		return fmt.Errorf("outbox holds more than %d mails", 2*maxOutbox)
+	case len(s.DeadLetters) > maxDeadLetters:
+		return fmt.Errorf("more than %d dead letters", maxDeadLetters)
+	case s.Incident.ID > s.NextID:
+		return fmt.Errorf("next_id %d is below incident id %d", s.NextID, s.Incident.ID)
+	}
+	seen := make(map[uint64]bool, len(s.Outbox))
+	for _, m := range s.Outbox {
+		if seen[m.ID] {
+			return fmt.Errorf("outbox mail id %d appears twice", m.ID)
+		}
+		seen[m.ID] = true
+		if err := s.validMail(&m); err != nil {
+			return err
+		}
+	}
+	for i := range s.DeadLetters {
+		if err := s.validMail(&s.DeadLetters[i].Mail); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (s *State) validMail(m *Mail) error {
+	if m.Attempts < 0 {
+		return fmt.Errorf("mail %d has negative attempts", m.ID)
+	}
+	if m.ID > s.NextID {
+		return fmt.Errorf("next_id %d is below mail id %d", s.NextID, m.ID)
+	}
+	return nil
 }
 
 // current returns a copy of the committed state. After a failed write it
@@ -136,7 +187,7 @@ func (s *Store) Update(change func(*State) error) error {
 	if err := change(&state); err != nil {
 		return err
 	}
-	data, err := json.Marshal(state)
+	data, err := jsonv2.Marshal(state)
 	if err != nil {
 		return fmt.Errorf("encode watchdog state: %w", err)
 	}

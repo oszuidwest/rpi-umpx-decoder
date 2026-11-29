@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -118,6 +120,26 @@ func TestRunnerRunHeartbeatCadenceAndMailWorkerJoin(t *testing.T) {
 		case <-sender.exited:
 		default:
 			t.Fatal("Run returned before the mail sender exited")
+		}
+	})
+}
+
+func TestRunnerRunStopsWhenStateWriteFails(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg, store := testStore(t)
+		// A nonempty transaction directory makes atomicWrite fail before rename.
+		path := filepath.Join(cfg.StateDir, transactionName)
+		if err := os.Mkdir(path, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(path, "keep"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+		defer cancel()
+		r := Runner{Config: cfg, Store: store, Probe: &readinessProbe{}}
+		if err := r.Run(ctx); err == nil || ctx.Err() != nil {
+			t.Fatalf("watchdog kept polling without committing state: %v", err)
 		}
 	})
 }

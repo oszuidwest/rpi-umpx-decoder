@@ -31,6 +31,7 @@ func TestMailFailureRetryAndRestart(t *testing.T) {
 	at := time.Now()
 	if err := store.Update(func(s *State) error {
 		s.Outbox = []Mail{{ID: 1, Subject: "queued", Created: at.Add(-time.Hour)}}
+		s.NextID = 100
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -169,6 +170,9 @@ func TestReadyRequiresCurrentObservation(t *testing.T) {
 		{"stale", func(s *State) { s.LastObserved = at.Add(-time.Minute) }, false},
 		{"unknown", func(s *State) { s.LastObserved, s.UnknownSince = at, at }, false},
 		{"fresh_mail", func(s *State) { s.LastObserved, s.Outbox = at, []Mail{{ID: 1, Preview: true, Created: at}} }, true},
+		{"stuck_mail", func(s *State) {
+			s.LastObserved, s.Outbox = at, []Mail{{ID: 1, Preview: true, Created: at.Add(-5 * time.Minute)}}
+		}, false},
 	} {
 		if err := store.Update(func(s *State) error { *s = State{Version: 1}; tc.state(s); return nil }); err != nil {
 			t.Fatal(err)
@@ -266,7 +270,7 @@ func TestFullOutboxDoesNotStopObservation(t *testing.T) {
 		if err := r.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			t.Fatalf("full outbox ended observation: %v", err)
 		}
-		if r.ready(time.Now()) {
+		if !r.blocked || r.ready(time.Now()) {
 			t.Fatal("heartbeat allowed while observations cannot be committed")
 		}
 		s, err := store.Snapshot()
@@ -364,7 +368,7 @@ func TestUnknownReasonLoggedAfterCommitAndRestart(t *testing.T) {
 			at := time.Now()
 			if err := store.Update(func(s *State) error {
 				s.UnknownNoticed, s.UnknownSince = false, at.Add(-time.Hour)
-				fillOutbox(s, &Mail{})
+				fillOutbox(s, &Mail{Preview: true})
 				return nil
 			}); err != nil {
 				t.Fatal(err)

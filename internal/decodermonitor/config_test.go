@@ -63,17 +63,6 @@ func TestConfigRejectsMissingPublicAndOversizeFiles(t *testing.T) {
 	}
 }
 
-func TestConfigRejectsRemovedEvidenceSettings(t *testing.T) {
-	for _, field := range []string{"retention_days", "evidence_mib"} {
-		t.Run(field, func(t *testing.T) {
-			t.Parallel()
-			if _, err := LoadConfig(privateConfig(t, `{"site":"Test","`+field+`":7}`)); err == nil || !strings.Contains(err.Error(), "unknown fields") {
-				t.Fatalf("removed setting was not rejected as unknown: %v", err)
-			}
-		})
-	}
-}
-
 func TestConfigStartupGrace(t *testing.T) {
 	t.Parallel()
 	cfg, err := LoadConfig(privateConfig(t, `{"site":"Test"}`))
@@ -115,5 +104,23 @@ func TestConfigExampleKeepsDefaultsInCode(t *testing.T) {
 	want.EmailFile = "/etc/micrompx-watchdog/m365.json"
 	if cfg != want {
 		t.Fatalf("example config = %+v, want defaults plus operator fields %+v", cfg, want)
+	}
+}
+
+// Repeated restarts are seen at most once per poll, so a window shorter than
+// (critical_count-1) polls could never escalate them.
+func TestConfigCriticalWindowCoversRestartEscalation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		content string
+		ok      bool
+	}{
+		{`{"site":"a","critical_count":3,"poll_seconds":10,"critical_window_seconds":20}`, true},
+		{`{"site":"a","critical_count":3,"poll_seconds":10,"critical_window_seconds":19}`, false},
+		{`{"site":"a","critical_count":4,"poll_seconds":60,"unknown_seconds":60,"critical_window_seconds":179}`, false},
+	} {
+		if _, err := LoadConfig(privateConfig(t, tc.content)); (err == nil) != tc.ok {
+			t.Fatalf("%s: error %v, want ok=%v", tc.content, err, tc.ok)
+		}
 	}
 }

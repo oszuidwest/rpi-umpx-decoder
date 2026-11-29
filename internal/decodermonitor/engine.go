@@ -51,7 +51,22 @@ type Mail struct {
 	Preview     bool      `json:"preview"`
 	Attempts    int       `json:"attempts"`
 	NextAttempt time.Time `json:"next_attempt"`
-	IncidentID  uint64    `json:"incident_id,omitempty"`
+	IncidentID  uint64    `json:"incident_id,omitzero"`
+}
+
+// deliverable reports whether m can leave the outbox under this config: real
+// mail kept while send_mail is off waits for delivery to be re-enabled.
+func (c *Config) deliverable(m *Mail) bool { return m.Preview || c.SendMail }
+
+// parked counts the mail in outbox that waits for send_mail to be re-enabled.
+func (c *Config) parked(outbox []Mail) int {
+	n := 0
+	for i := range outbox {
+		if !c.deliverable(&outbox[i]) {
+			n++
+		}
+	}
+	return n
 }
 
 // DeadLetter retains a mail removed from the outbox after permanent rejection.
@@ -61,7 +76,7 @@ type DeadLetter struct {
 	Failed time.Time `json:"failed"`
 }
 
-// State includes both transport incidents and separate monitoring uncertainty.
+// State includes both decoder incidents and separate monitoring uncertainty.
 // The playback baseline is not persisted: after a restart the first poll is
 // never continuous, so the watchdog starts from a fresh baseline.
 type State struct {
@@ -94,7 +109,10 @@ func (s *State) nextID() uint64 { s.NextID++; return s.NextID }
 func (s *State) observing() bool { return s.UnknownSince.IsZero() }
 
 func (e *Engine) enqueue(s *State, now time.Time, subject, body string, incidentID uint64) error {
-	if len(s.Outbox) >= maxOutbox {
+	// Real mail kept while send_mail is off cannot drain, so it does not count.
+	// Real mail is only queued while sending is on and previews only while it
+	// is off, each below maxOutbox: the outbox never exceeds 2*maxOutbox.
+	if pending := len(s.Outbox) - e.Config.parked(s.Outbox); pending >= maxOutbox {
 		return errOutboxFull
 	}
 	id := s.nextID()
@@ -169,7 +187,9 @@ func (e *Engine) Step(s *State, p *Probe, now time.Time) error {
 	} else if err := e.observed(s, now); err != nil {
 		return err
 	}
-	s.Bookmark = p.Bookmark
+	if p.JournalErr == nil {
+		s.Bookmark = p.Bookmark // an unreadable journal says nothing about the cursor
+	}
 	s.LastPCM, s.LastPID = p.PCM, p.MainPID
 	if p.Active == "unknown" {
 		s.LastPID = 0 // a failed status read cannot establish a restart baseline
@@ -227,6 +247,12 @@ func (e *Engine) starting(s *State, p *Probe, now time.Time) bool {
 	return (p.Active == "activating" || recent) && now.Sub(s.NotHealthySince) < seconds(e.Config.StartupGraceSeconds)
 }
 
+// foreignPCM reports an open playback device held by a process other than
+// the active decoder.
+func (p *Probe) foreignPCM() bool {
+	return p.Active == "active" && p.PCM.State != "closed" && p.PCM.State != "unavailable" && p.PCM.Owner != p.MainPID
+}
+
 func (e *Engine) playback(s *State, p *Probe, continuous, starting bool) (progress bool, fault string) {
 	unobserved := false
 	switch {
@@ -236,7 +262,7 @@ func (e *Engine) playback(s *State, p *Probe, continuous, starting bool) (progre
 		fault = "decoder service is not active"
 	case p.PCM.State == "unavailable":
 		unobserved = true
-	case p.PCM.State != "closed" && p.PCM.Owner != p.MainPID:
+	case p.foreignPCM():
 		// Another process holds the device, so its state says nothing about the decoder.
 		unobserved = true
 	case p.PCM.State != "RUNNING":
@@ -247,7 +273,7 @@ func (e *Engine) playback(s *State, p *Probe, continuous, starting bool) (progre
 		return false, s.confirmFault(p, fault, starting)
 	}
 	s.ExplicitFaults = 0
-	if unobserved || p.PCM.Owner != p.MainPID {
+	if unobserved {
 		return false, ""
 	}
 	same := continuous && s.LastPID == p.MainPID && s.LastPCM.Owner == p.PCM.Owner && s.LastPCM.Trigger == p.PCM.Trigger && s.LastPCM.State == "RUNNING" && p.Monotonic > s.LastMonotonic
@@ -307,9 +333,12 @@ func (e *Engine) record(s *State, record Record, now time.Time) {
 	s.Incident.Records++
 	if starvation {
 		s.Recent = slices.DeleteFunc(e.inWindow(s.Recent, eventTime), func(t time.Time) bool { return t.After(eventTime) })
-		s.Recent = append(s.Recent, eventTime)
+		// A gap re-read returns records already seen; count each one once.
+		if !slices.ContainsFunc(s.Recent, eventTime.Equal) {
+			s.Recent = append(s.Recent, eventTime)
+		}
 		if len(s.Recent) >= e.Config.CriticalCount {
-			s.Incident.Severity = "critical"
+			e.impact(s, eventTime, "critical", fmt.Sprintf("decoder reported buffer starvation %d times within %s", len(s.Recent), seconds(e.Config.CriticalWindowSecs)), historical)
 		}
 		if len(s.Recent) > e.Config.CriticalCount {
 			s.Recent = s.Recent[len(s.Recent)-e.Config.CriticalCount:]

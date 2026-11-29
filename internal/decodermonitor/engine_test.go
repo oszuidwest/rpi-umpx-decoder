@@ -88,14 +88,15 @@ func TestEngineImpactEscalationAndNoFalseRecovery(t *testing.T) {
 	if s.Incident.ID != 0 {
 		t.Fatalf("incident did not recover after a fresh 15-minute window: %+v", s.Incident)
 	}
-	recoveries := 0
-	for _, mail := range s.Outbox {
-		if strings.Contains(mail.Subject, "[RECOVERY]") {
-			recoveries++
-		}
+	want := []string{"[WARNING]", "[CRITICAL]", "[UNKNOWN]", "[MONITORING OK]", "[RECOVERY]"}
+	got := subjects(&s)
+	if len(got) != len(want) {
+		t.Fatalf("notices %q, want prefixes %q", got, want)
 	}
-	if recoveries != 1 {
-		t.Fatalf("recovery mails: %d", recoveries)
+	for i, prefix := range want {
+		if !strings.HasPrefix(got[i], prefix) {
+			t.Fatalf("notices %q, want prefixes %q", got, want)
+		}
 	}
 }
 
@@ -191,18 +192,42 @@ func TestEngineUnknownGapAndDelayedBackfill(t *testing.T) {
 }
 
 func TestEngineOutboxBackpressureDoesNotDropMail(t *testing.T) {
-	t.Parallel()
-	e, s := testEngine()
-	fillOutbox(&s, &Mail{})
-	at := time.Now()
-	p := healthyProbe(at, 0)
-	p.Active = "inactive"
-	advance(t, &e, &s, p, at)
-	if err := e.Step(&s, p, at.Add(10*time.Second)); err == nil {
-		t.Fatal("full outbox silently dropped an incident")
-	}
-	if len(s.Outbox) != maxOutbox {
-		t.Fatal("pending mail was discarded")
+	for _, tc := range []struct {
+		name     string
+		sendMail bool
+		queued   []Mail
+		full     bool
+	}{
+		{"previews", false, []Mail{{Preview: true}}, true},
+		{"real_mail", true, []Mail{{}}, true},
+		// Real mail kept while sending is off cannot drain and must not
+		// block the previews that stand in for it.
+		{"parked_real_mail", false, []Mail{{}}, false},
+		{"parked_and_previews", false, []Mail{{}, {Preview: true}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, s := testEngine(func(c *Config) { c.SendMail = tc.sendMail })
+			for _, mail := range tc.queued {
+				fillOutbox(&s, &mail)
+			}
+			s.NextID = uint64(len(s.Outbox))
+			queued := len(s.Outbox)
+			at := time.Now()
+			p := healthyProbe(at, 0)
+			p.Active = "inactive"
+			advance(t, &e, &s, p, at)
+			err := e.Step(&s, p, at.Add(10*time.Second))
+			if tc.full {
+				if !errors.Is(err, errOutboxFull) || len(s.Outbox) != queued {
+					t.Fatalf("full outbox silently dropped an incident or mail: %v outbox=%d", err, len(s.Outbox))
+				}
+				return
+			}
+			if err != nil || len(s.Outbox) != queued+1 || !s.Outbox[queued].Preview {
+				t.Fatalf("parked real mail blocked a preview: %v outbox=%d", err, len(s.Outbox))
+			}
+		})
 	}
 }
 
@@ -587,5 +612,69 @@ func TestEngineReasonNamesFaultAwaitingConfirmation(t *testing.T) {
 				t.Fatalf("first explicit fault: reason=%q incident=%+v", p.Reason, s.Incident)
 			}
 		})
+	}
+}
+
+func TestEngineJournalErrorKeepsBookmark(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	s.Bookmark = Bookmark{Cursor: "saved", Key: "proof"}
+	p := healthyProbe(at, 0)
+	p.JournalErr, p.Gap, p.CaughtUp = errors.New("journalctl failed"), true, false
+	p.Bookmark = Bookmark{Cursor: "other"}
+	advance(t, &e, &s, p, at)
+	if s.Bookmark != (Bookmark{Cursor: "saved", Key: "proof"}) {
+		t.Fatalf("unreadable journal moved the bookmark: %+v", s.Bookmark)
+	}
+}
+
+func TestEngineGapRereadCountsStarvationOnce(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	records := []Record{impactRecord(at.Add(-2 * time.Second)), impactRecord(at.Add(-time.Second))}
+	p := healthyProbe(at, 0)
+	p.Records = records
+	advance(t, &e, &s, p, at)
+	// The next poll lost continuity and re-reads the same records.
+	at = at.Add(10 * time.Second)
+	p = healthyProbe(at, 1920000)
+	p.Records = records
+	advance(t, &e, &s, p, at)
+	if s.Incident.Severity != "warning" || len(s.Recent) != 2 {
+		t.Fatalf("re-read records were counted twice: %+v recent=%v", s.Incident, s.Recent)
+	}
+}
+
+func TestEngineStarvationEscalationNamesItsReason(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	s.Incident = Incident{ID: 1, Opened: at, Severity: "warning", Reason: "decoder service restarted or stopped (MainPID 100 → 200)"}
+	s.NextID = 1
+	p := healthyProbe(at, 0)
+	p.Records = []Record{impactRecord(at.Add(-2 * time.Second)), impactRecord(at.Add(-time.Second)), impactRecord(at)}
+	advance(t, &e, &s, p, at)
+	want := "decoder reported buffer starvation 3 times within 1m0s"
+	if s.Incident.Severity != "critical" || s.Incident.Reason != want {
+		t.Fatalf("escalation kept the earlier reason: %+v", s.Incident)
+	}
+	if got := subjects(&s); len(got) != 1 || !strings.HasPrefix(got[0], "[CRITICAL]") || !strings.Contains(s.Outbox[0].Body, "Reason: "+want+"\n") {
+		t.Fatalf("critical notice does not name the escalation: %q %s", got, s.Outbox[0].Body)
+	}
+}
+
+// A record from the future, for example after a clock step, is not proof of
+// a live outage.
+func TestEngineFutureRecordIsHistorical(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	p := healthyProbe(at, 0)
+	p.Records = []Record{impactRecord(at.Add(time.Minute))}
+	advance(t, &e, &s, p, at)
+	if got := subjects(&s); !s.Incident.Historical || len(got) != 1 || !strings.HasPrefix(got[0], "[RETROSPECTIVE WARNING]") {
+		t.Fatalf("future record announced as live: %+v %q", s.Incident, got)
 	}
 }

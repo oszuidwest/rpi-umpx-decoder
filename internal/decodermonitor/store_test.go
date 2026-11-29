@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -53,6 +54,7 @@ func TestStoreAtomicStateAndRestart(t *testing.T) {
 		s.Bookmark = Bookmark{Cursor: "saved", Key: "proof"}
 		s.Incident = Incident{ID: 1, Severity: "critical"}
 		s.Outbox = []Mail{{ID: 2, Subject: "pending", Created: at}}
+		s.NextID = 100
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -63,9 +65,6 @@ func TestStoreAtomicStateAndRestart(t *testing.T) {
 	path := filepath.Join(cfg.StateDir, "state.json")
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("non-private state: %s %v", path, err)
-	}
-	if _, err := os.Stat(filepath.Join(cfg.StateDir, "evidence")); !os.IsNotExist(err) {
-		t.Fatalf("store created an evidence directory: %v", err)
 	}
 	s, err := reopenStore(t, &cfg, store).Snapshot()
 	if err != nil || s.Bookmark.Cursor != "saved" || s.Incident.Severity != "critical" || len(s.Outbox) != 1 {
@@ -125,27 +124,6 @@ func TestStoreReplacesInterruptedTransaction(t *testing.T) {
 	}
 	if _, err := os.Lstat(transaction); !os.IsNotExist(err) {
 		t.Fatalf("interrupted transaction left behind: %v", err)
-	}
-}
-
-func TestStoreSnapshotIsIsolatedFromCommittedState(t *testing.T) {
-	t.Parallel()
-	_, store := testStore(t)
-	if err := store.Update(func(s *State) error { s.Outbox = []Mail{{ID: 1}}; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := store.Snapshot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapshot.Outbox[0].ID = 99
-	sentinel := errors.New("abort")
-	if err := store.Update(func(s *State) error { s.Outbox[0].Attempts = 5; return sentinel }); !errors.Is(err, sentinel) {
-		t.Fatal(err)
-	}
-	s, err := store.Snapshot()
-	if err != nil || s.Outbox[0].ID != 1 || s.Outbox[0].Attempts != 0 {
-		t.Fatalf("committed state was mutated outside a commit: %+v %v", s.Outbox, err)
 	}
 }
 
@@ -340,24 +318,193 @@ func checkIncidentCursorNotice(t *testing.T, s *State, cursor, hint string) {
 	}
 }
 
-func TestStoreRejectedChangeCannotAlterCommittedRestarts(t *testing.T) {
+// Every slice is cloned: neither a caller's snapshot nor a change that
+// edits in place and is then refused (for example by a full outbox) may alter
+// the committed state.
+func TestStoreIsolatesCommittedSlices(t *testing.T) {
+	at := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+	later := at.Add(time.Hour)
+	for _, tc := range []struct {
+		name string
+		edit func(*State)
+	}{
+		{"recent", func(s *State) { s.Recent[0] = later }},
+		{"outbox", func(s *State) { s.Outbox[0].Attempts = 5 }},
+		{"dead_letters", func(s *State) { s.DeadLetters[0].Attempts = 99 }},
+		// Engine.observeService prunes restarts in place.
+		{"restarts", func(s *State) { s.Restarts = append(s.Restarts[:0], later) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, store := testStore(t)
+			seed := func(s *State) {
+				s.NextID, s.Recent, s.Restarts = 2, []time.Time{at}, []time.Time{at}
+				s.Outbox = []Mail{{ID: 1, Created: at}}
+				s.DeadLetters = []DeadLetter{{Mail: Mail{ID: 2, Attempts: 5}, Status: 400, Failed: at}}
+			}
+			if err := store.Update(func(s *State) error { seed(s); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := store.Snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.edit(&snapshot)
+			sentinel := errors.New("refused")
+			if err := store.Update(func(s *State) error { tc.edit(s); return sentinel }); !errors.Is(err, sentinel) {
+				t.Fatal(err)
+			}
+			want := State{Version: 1}
+			seed(&want)
+			if got, err := store.Snapshot(); err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("committed state was altered outside a commit:\n got %+v\nwant %+v %v", got, want, err)
+			}
+		})
+	}
+}
+
+// Real mail parked while send_mail is off and previews are each capped at
+// maxOutbox, so a state holding both must still load.
+func TestStoreLoadsParkedMailAndPreviews(t *testing.T) {
 	t.Parallel()
-	_, store := testStore(t)
-	at := time.Now()
-	if err := store.Update(func(s *State) error { s.Restarts = []time.Time{at, at.Add(time.Second)}; return nil }); err != nil {
+	for _, tc := range []struct {
+		mails int
+		ok    bool
+	}{{2 * maxOutbox, true}, {2*maxOutbox + 1, false}} {
+		cfg, store := testStore(t)
+		if err := store.Update(func(s *State) error {
+			for i := range tc.mails {
+				s.Outbox = append(s.Outbox, Mail{ID: uint64(i) + 1, Preview: i%2 == 0})
+			}
+			s.NextID = 2*maxOutbox + 1
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := OpenStore(&cfg)
+		if err == nil {
+			_ = reopened.Close()
+		}
+		if (err == nil) != tc.ok {
+			t.Fatalf("outbox of %d mails: load error %v, want ok=%v", tc.mails, err, tc.ok)
+		}
+	}
+}
+
+// A hand-edited state that would crash the mail worker or make delivery
+// delete the wrong mail is refused like a corrupt file.
+func TestStoreRejectsInconsistentState(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		change       func(*State)
+	}{
+		{"valid", "", func(*State) {}},
+		{"negative_attempts", "mail 2 has negative attempts", func(s *State) { s.Outbox[0].Attempts = -3 }},
+		{"negative_dead_letter_attempts", "mail 1 has negative attempts", func(s *State) { s.DeadLetters[0].Attempts = -1 }},
+		{"duplicate_outbox_id", "outbox mail id 2 appears twice", func(s *State) { s.Outbox[1].ID = 2 }},
+		{"next_id_below_mail", "next_id 2 is below mail id 3", func(s *State) { s.NextID = 2 }},
+		{"next_id_below_dead_letter", "next_id 0 is below mail id 1", func(s *State) { s.NextID, s.Outbox, s.Incident = 0, nil, Incident{} }},
+		{"next_id_below_incident", "next_id 3 is below incident id 4", func(s *State) { s.Incident.ID = 4 }},
+		{"version", "unsupported version 2", func(s *State) { s.Version = 2 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, store := testStore(t)
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s := State{Version: 1, NextID: 3, Incident: Incident{ID: 1},
+				Outbox:      []Mail{{ID: 2}, {ID: 3}},
+				DeadLetters: []DeadLetter{{Mail: Mail{ID: 1, Attempts: 5}, Status: 400}}}
+			tc.change(&s)
+			data, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(cfg.StateDir, "state.json")
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := OpenStore(&cfg)
+			if err == nil {
+				_ = reopened.Close()
+			}
+			if tc.reason == "" {
+				if err != nil {
+					t.Fatalf("consistent state refused: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("inconsistent state accepted")
+			}
+			for _, want := range []string{path, tc.reason, "move the file aside to start fresh"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error %q does not name %q", err, want)
+				}
+			}
+		})
+	}
+}
+
+func TestStoreStrictRoundTrip(t *testing.T) {
+	t.Parallel()
+	cfg, store := testStore(t)
+	at := time.Date(2026, 11, 29, 8, 0, 0, 123456789, time.UTC)
+	want := State{
+		Version:  1,
+		Bookmark: Bookmark{Cursor: "s=1;i=2", Key: "proof"},
+		Recent:   []time.Time{at, at.Add(time.Second)},
+		Incident: Incident{ID: 1, Opened: at, LastImpact: at.Add(time.Second), LastNotice: at.Add(2 * time.Second),
+			Severity: "critical", Reason: "reason", FirstJournalCursor: "s=1", Records: 3, Historical: true,
+			NoticedSeverity: "warning", NoticedHistorical: true},
+		UnknownNoticed: true,
+		NextID:         3,
+		Outbox:         []Mail{{ID: 2, Created: at, Subject: "s", Body: "b", Preview: true, Attempts: 1, NextAttempt: at.Add(time.Minute), IncidentID: 1}},
+		DeadLetters:    []DeadLetter{{Mail: Mail{ID: 3, Created: at, Subject: "dead", Attempts: 5, NextAttempt: at}, Status: 400, Failed: at.Add(time.Hour)}},
+	}
+	if err := store.Update(func(s *State) error { *s = want; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	// Engine.observeService prunes the slice in place before a later error
-	// (for example a full outbox) rejects the whole transition.
-	sentinel := errors.New("outbox full")
-	if err := store.Update(func(s *State) error {
-		s.Restarts = append(s.Restarts[:0], at.Add(time.Hour))
-		return sentinel
-	}); !errors.Is(err, sentinel) {
+	reopened := reopenStore(t, &cfg, store)
+	got, err := reopened.Snapshot()
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("state changed across a reopen:\n got %+v\nwant %+v\n%v", got, want, err)
+	}
+	if err := reopened.Close(); err != nil {
 		t.Fatal(err)
 	}
-	s, err := store.Snapshot()
-	if err != nil || len(s.Restarts) != 2 || !s.Restarts[0].Equal(at) {
-		t.Fatalf("rejected transition altered committed restarts: %v %v", s.Restarts, err)
+	for _, content := range []string{
+		`{"version":1,"next_id":0,"evidence":"x"}`,
+		`{"version":1,"next_id":0,"dead_letters":[{"id":0,"status":400,"note":"x"}]}`,
+		`{"version":1,"version":1}`,
+		`{"Version":1}`,
+	} {
+		if err := os.WriteFile(filepath.Join(cfg.StateDir, "state.json"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := OpenStore(&cfg)
+		if err == nil {
+			_ = reopened.Close()
+			t.Fatalf("lenient state parse accepted %s", content)
+		}
+	}
+}
+
+func TestOpenStoreRequiresPrivateDirectory(t *testing.T) {
+	t.Parallel()
+	cfg, store := testStore(t)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfg.StateDir, 0o755); err != nil { //nolint:gosec // Deliberately public directory must be refused.
+		t.Fatal(err)
+	}
+	if reopened, err := OpenStore(&cfg); err == nil {
+		_ = reopened.Close()
+		t.Fatal("state directory readable by others accepted")
 	}
 }

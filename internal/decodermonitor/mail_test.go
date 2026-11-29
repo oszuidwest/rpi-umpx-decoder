@@ -184,6 +184,7 @@ func TestRetryAfterPersistsAcrossRestart(t *testing.T) {
 			cfg.SendMail = true
 			if err := store.Update(func(s *State) error {
 				s.Outbox = []Mail{{ID: 1, Created: at, Subject: "Test", Body: "Body"}}
+				s.NextID = 100
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -246,10 +247,12 @@ func TestEmailConfigAndCheckModeStayOffline(t *testing.T) {
 
 func TestRetryAfterBounds(t *testing.T) {
 	t.Parallel()
-	now := time.Now()
+	now := time.Now().Truncate(time.Second) // HTTP dates have whole seconds
 	for value, want := range map[string]time.Duration{
 		"120": 120 * time.Second, "0": 0, "-9223372037": 0, "999999999": 24 * time.Hour, "soon": 0,
-		now.Add(-time.Minute).UTC().Format(http.TimeFormat): 0,
+		now.Add(-time.Minute).UTC().Format(http.TimeFormat):   0,
+		now.Add(2 * time.Hour).UTC().Format(http.TimeFormat):  2 * time.Hour,
+		now.Add(48 * time.Hour).UTC().Format(http.TimeFormat): 24 * time.Hour,
 	} {
 		var rejection *deliveryError
 		response := mailResponse(http.StatusTooManyRequests, "")
