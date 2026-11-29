@@ -219,7 +219,7 @@ func TestLocalProbeRequiresSystemJournalFile(t *testing.T) {
 		want   string
 	}{
 		{"none", func(p *LocalProbe) { p.journalDirs = []string{t.TempDir(), t.TempDir()} }, "no system journal file"},
-		{"stat_error", func(p *LocalProbe) { p.journalDirs = append(p.journalDirs, notDir) }, "check system journal file: "},
+		{"stat_error", func(p *LocalProbe) { p.journalDirs = []string{notDir, t.TempDir()} }, "check system journal file: "},
 		{"machine_id_missing", func(p *LocalProbe) { p.machineIDPath += ".missing" }, "read machine ID: "},
 		{"machine_id_invalid", func(p *LocalProbe) { writeTestFile(t, p.machineIDPath, "not-a-machine-id\n") }, "invalid machine ID"},
 	} {
@@ -239,6 +239,11 @@ func TestLocalProbeRequiresSystemJournalFile(t *testing.T) {
 	p := testLocalProbe(t, "exit 0\n")
 	if result, err := p.Read(t.Context(), Bookmark{}); err != nil || result.JournalErr != nil || !result.CaughtUp {
 		t.Fatalf("volatile system journal not accepted: %+v %v", result, err)
+	}
+	// A stat error on one directory does not hide a system journal in another.
+	p.journalDirs = append([]string{notDir}, p.journalDirs...)
+	if result, err := p.Read(t.Context(), Bookmark{}); err != nil || result.JournalErr != nil || !result.CaughtUp {
+		t.Fatalf("stat error hid the volatile system journal: %+v %v", result.JournalErr, err)
 	}
 }
 

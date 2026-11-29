@@ -160,20 +160,21 @@ func (p *LocalProbe) systemJournal() error {
 	if dirs == nil {
 		dirs = []string{"/var/log/journal", "/run/log/journal"}
 	}
-	found := false
+	// One system journal is enough; a stat error only counts without one.
+	var statErr error
 	for _, dir := range dirs {
 		_, err := os.Stat(filepath.Join(dir, machineID, "system.journal")) //nolint:gosec // machineID is checked to be 32 hex digits.
 		switch {
 		case err == nil:
-			found = true
+			return nil
 		case !errors.Is(err, os.ErrNotExist):
-			return fmt.Errorf("check system journal file: %w", err)
+			statErr = cmp.Or(statErr, err)
 		}
 	}
-	if !found {
-		return errors.New("no system journal file")
+	if statErr != nil {
+		return fmt.Errorf("check system journal file: %w", statErr)
 	}
-	return nil
+	return errors.New("no system journal file")
 }
 
 // CheckJournal fails unless journald holds records of the current boot. This
