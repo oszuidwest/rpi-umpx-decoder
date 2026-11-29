@@ -25,7 +25,7 @@ func TestPermanentMailRejectionDeadLettersAndRestart(t *testing.T) {
 				cfg.SendMail = true
 				at := time.Now()
 				mail := Mail{ID: 1, Subject: "rejected", Body: "incident details", IncidentID: 7, Created: at}
-				if err := store.Update(nil, at, func(s *State) error {
+				if err := store.Update(func(s *State) error {
 					s.Outbox = []Mail{mail, {ID: 2, Subject: "next", Created: at}}
 					return nil
 				}); err != nil {
@@ -131,7 +131,7 @@ func checkDeadLetter(t *testing.T, r *Runner, mail *Mail, status int, at time.Ti
 		t.Fatalf("credential failure = %v, want %v", s.MailCredentialFailed, withheld)
 	}
 	// A restart requires fresh observations before any heartbeat.
-	if err := r.Store.Update(nil, at, func(s *State) error { s.LastObserved = at; return nil }); err != nil {
+	if err := r.Store.Update(func(s *State) error { s.LastObserved = at; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if r.ready(at) == withheld {
@@ -156,7 +156,7 @@ func TestTransientMailFailuresNeverDeadLetter(t *testing.T) {
 			cfg, store := testStore(t)
 			cfg.SendMail = true
 			at := time.Now()
-			if err := store.Update(nil, at, func(s *State) error {
+			if err := store.Update(func(s *State) error {
 				s.Outbox = []Mail{{ID: 1, Created: at}, {ID: 2, Created: at}}
 				return nil
 			}); err != nil {
@@ -184,7 +184,7 @@ func TestMailDeadLetterUsesLatestFailure(t *testing.T) {
 	cfg, store := testStore(t)
 	cfg.SendMail = true
 	at := time.Now()
-	if err := store.Update(nil, at, func(s *State) error {
+	if err := store.Update(func(s *State) error {
 		s.Outbox = []Mail{{ID: 1, Attempts: 4, Created: at}}
 		return nil
 	}); err != nil {
@@ -213,7 +213,7 @@ func TestPreviewAndFailedSendKeepCredentialFailure(t *testing.T) {
 	t.Parallel()
 	cfg, store := testStore(t)
 	at := time.Now()
-	if err := store.Update(nil, at, func(s *State) error {
+	if err := store.Update(func(s *State) error {
 		s.LastObserved, s.MailCredentialFailed = at, true
 		s.Outbox = []Mail{{ID: 1, Preview: true, Created: at}, {ID: 2, Created: at}}
 		return nil
@@ -252,7 +252,7 @@ func TestDeadLetterBoundAndSnapshotIsolation(t *testing.T) {
 	cfg, store := testStore(t)
 	cfg.SendMail = true
 	at := time.Now()
-	if err := store.Update(nil, at, func(s *State) error {
+	if err := store.Update(func(s *State) error {
 		for i := range 34 {
 			s.Outbox = append(s.Outbox, Mail{ID: uint64(i + 1), Attempts: 4, Created: at})
 		}
@@ -277,7 +277,7 @@ func TestDeadLetterBoundAndSnapshotIsolation(t *testing.T) {
 	}
 	s.DeadLetters[0].Subject = "outside mutation"
 	sentinel := errors.New("abort")
-	if err := store.Update(nil, at, func(s *State) error {
+	if err := store.Update(func(s *State) error {
 		s.DeadLetters[0].Attempts = 99
 		return sentinel
 	}); !errors.Is(err, sentinel) {
@@ -302,7 +302,7 @@ func TestDeadLetterLogRequiresCommit(t *testing.T) {
 	cfg, store := testStore(t)
 	cfg.SendMail = true
 	at := time.Now()
-	if err := store.Update(nil, at, func(s *State) error {
+	if err := store.Update(func(s *State) error {
 		s.Outbox = []Mail{{ID: 7, Subject: "rejected", Attempts: 4, Created: at}}
 		return nil
 	}); err != nil {
@@ -394,7 +394,7 @@ func TestRunQueuesMailCheckSoTheLatchCanClear(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg, store := testStore(t)
 		cfg.SendMail = true
-		if err := store.Update(nil, time.Now(), func(s *State) error { s.MailCredentialFailed = true; return nil }); err != nil {
+		if err := store.Update(func(s *State) error { s.MailCredentialFailed = true; return nil }); err != nil {
 			t.Fatal(err)
 		}
 		sender := &fakeSender{}
@@ -428,7 +428,7 @@ func TestMailCheckWaitsForAFullOutboxToDrain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg, store := testStore(t)
 		cfg.SendMail = true
-		if err := store.Update(nil, time.Now(), func(s *State) error {
+		if err := store.Update(func(s *State) error {
 			s.MailCredentialFailed = true
 			for i := range maxOutbox {
 				s.Outbox = append(s.Outbox, Mail{ID: uint64(i) + 1, Preview: true, Created: time.Now()})
