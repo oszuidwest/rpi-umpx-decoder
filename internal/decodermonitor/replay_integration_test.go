@@ -46,7 +46,7 @@ func TestIncidentEvidenceReplay(t *testing.T) {
 				if strings.Contains(message, "Buffer empty") {
 					starvations++
 				}
-				records = append(records, Record{TimeUS: at.UnixMicro(), Message: message, Cursor: stamp, Key: stamp, BootID: "replay"})
+				records = append(records, Record{TimeUS: at.UnixMicro(), Message: message, Cursor: stamp, Key: stamp})
 			}
 			if err := scanner.Err(); err != nil {
 				t.Fatal(err)

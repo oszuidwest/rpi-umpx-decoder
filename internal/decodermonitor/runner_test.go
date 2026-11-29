@@ -204,7 +204,7 @@ func (p *scriptedProbe) Read(_ context.Context, bookmark Bookmark) (Probe, error
 	p.seen = append(p.seen, bookmark)
 	at := time.Now()
 	probe := *healthyProbe(at, uint64(len(p.seen))*1920000)
-	record := Record{TimeUS: at.UnixMicro(), Message: "Buffer filling", Cursor: fmt.Sprint("c", len(p.seen)), Key: fmt.Sprint("k", len(p.seen)), BootID: "boot-a"}
+	record := Record{TimeUS: at.UnixMicro(), Message: "Buffer filling", Cursor: fmt.Sprint("c", len(p.seen)), Key: fmt.Sprint("k", len(p.seen))}
 	probe.Records, probe.Bookmark = []Record{record}, Bookmark{Cursor: record.Cursor, Key: record.Key}
 	return probe, nil
 }

@@ -28,38 +28,48 @@ type Bookmark struct {
 
 // Record preserves the scoped journal entry's identity and original message.
 type Record struct {
-	Cursor  string `json:"cursor"`
-	Key     string `json:"key"`
-	TimeUS  int64  `json:"time_us"`
-	BootID  string `json:"boot_id"`
-	Message string `json:"message"`
+	Cursor  string
+	Key     string
+	TimeUS  int64
+	Message string
 }
 
 // PCM is a read-only kernel snapshot, not a measurement of audible programme level.
 type PCM struct {
-	State    string `json:"state"`
-	Owner    int    `json:"owner"`
-	Trigger  string `json:"trigger"`
-	Hardware uint64 `json:"hardware"`
-	Applied  uint64 `json:"applied"`
+	State    string
+	Owner    int
+	Trigger  string
+	Hardware uint64
+	Applied  uint64
+}
+
+// journalRead is the outcome of one bounded journal read.
+type journalRead struct {
+	Bookmark Bookmark // where the next read continues
+	Records  []Record
+	Gap      bool // overlap entry not found or journal unreadable; history may be missing
+	CaughtUp bool
 }
 
 // Probe reports both journal continuity and playback progress independently.
 type Probe struct {
-	Bookmark             Bookmark // where the next read continues
-	BootID               string
+	journalRead
 	Monotonic            float64
-	Gap                  bool // overlap entry not found or journal unreadable; history may be missing
-	CaughtUp             bool
 	Active               string
 	ActiveEnterMonotonic float64 // seconds of CLOCK_MONOTONIC; zero means never active
 	MainPID              int
 	PCM                  PCM
-	Records              []Record
 	JournalErr           error  // journal unreadable; Gap is set and Bookmark is the input
 	StatusErr            error  // systemctl failed; Active is "unknown"
 	PCMErr               error  // kernel playback status unavailable
 	Reason               string // first check preventing complete current observations
+}
+
+// because names r as the reason unless an earlier check already gave one.
+func (p *Probe) because(r string) {
+	if p.Reason == "" {
+		p.Reason = r
+	}
 }
 
 func (p *Probe) unknownReason() string {
@@ -121,10 +131,6 @@ func (p LocalProbe) Read(ctx context.Context, bookmark Bookmark) (Probe, error) 
 		return Probe{}, fmt.Errorf("open procfs: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	boot, err := readProc(root, "sys/kernel/random/boot_id")
-	if err != nil {
-		return Probe{}, err
-	}
 	uptime, err := readProc(root, "uptime")
 	if err != nil {
 		return Probe{}, err
@@ -137,7 +143,6 @@ func (p LocalProbe) Read(ctx context.Context, bookmark Bookmark) (Probe, error) 
 	if err != nil {
 		return Probe{}, fmt.Errorf("invalid system uptime")
 	}
-	result.BootID = strings.TrimSpace(boot)
 	result.PCM, result.PCMErr = readPCM(root, p.PCMStatus)
 	statusCtx, statusCancel := context.WithTimeout(ctx, 2*time.Second)
 	result.Active, result.MainPID, result.ActiveEnterMonotonic, result.StatusErr = p.serviceStatus(statusCtx)
@@ -154,15 +159,14 @@ func (p LocalProbe) Read(ctx context.Context, bookmark Bookmark) (Probe, error) 
 	}
 	journalCancel()
 	if journalErr != nil {
-		result.Bookmark, result.Gap, result.JournalErr = bookmark, true, journalErr
+		result.journalRead, result.JournalErr = journalRead{Bookmark: bookmark, Gap: true}, journalErr
 	} else {
-		result.Bookmark, result.Records = journal.Bookmark, journal.Records
-		result.Gap, result.CaughtUp = journal.Gap, journal.CaughtUp
+		result.journalRead = journal
 	}
 	return result, nil
 }
 
-func (p LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (Probe, error) {
+func (p LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journalRead, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Only MESSAGE plus the identity fields journalctl always adds: a large field,
@@ -170,7 +174,7 @@ func (p LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (Probe, 
 	args := []string{"--unit=micrompx.service", "--no-pager", "--quiet", "--all", "--output=json", "--output-fields=MESSAGE", "--no-tail"}
 	if bookmark.Cursor != "" {
 		if len(bookmark.Cursor) > 4096 || strings.ContainsRune(bookmark.Cursor, 0) {
-			return Probe{}, fmt.Errorf("invalid saved journal cursor")
+			return journalRead{}, fmt.Errorf("invalid saved journal cursor")
 		}
 		args = append(args, "--cursor="+bookmark.Cursor)
 	} else {
@@ -182,10 +186,10 @@ func (p LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (Probe, 
 	cmd.Stderr = stderr
 	pipe, err := cmd.StdoutPipe()
 	if err != nil {
-		return Probe{}, fmt.Errorf("open journal output: %w", err)
+		return journalRead{}, fmt.Errorf("open journal output: %w", err)
 	}
 	if err := cmd.Start(); err != nil {
-		return Probe{}, fmt.Errorf("start journal reader: %w", err)
+		return journalRead{}, fmt.Errorf("start journal reader: %w", err)
 	}
 	result, readErr := parseJournal(pipe, bookmark)
 	truncated := readErr == nil && (!result.CaughtUp || result.Gap)
@@ -194,20 +198,20 @@ func (p LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (Probe, 
 	}
 	waitErr := cmd.Wait()
 	if readErr != nil {
-		return Probe{}, readErr
+		return journalRead{}, readErr
 	}
 	if !truncated && waitErr != nil {
-		return Probe{}, fmt.Errorf("journal reader failed: %w", waitErr)
+		return journalRead{}, fmt.Errorf("journal reader failed: %w", waitErr)
 	}
 	if stderr.Len() != 0 {
 		// Includes permission/corruption warnings even if journalctl exits zero.
-		return Probe{}, fmt.Errorf("journal reader reported a diagnostic: %s", stderr.firstLine())
+		return journalRead{}, fmt.Errorf("journal reader reported a diagnostic: %s", stderr.firstLine())
 	}
 	return result, nil
 }
 
-func parseJournal(input io.Reader, bookmark Bookmark) (Probe, error) {
-	result := Probe{Bookmark: bookmark}
+func parseJournal(input io.Reader, bookmark Bookmark) (journalRead, error) {
+	result := journalRead{Bookmark: bookmark}
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 4096), maxDocument)
 	verified, size := bookmark.Cursor == "", 0
@@ -219,7 +223,7 @@ func parseJournal(input io.Reader, bookmark Bookmark) (Probe, error) {
 		}
 		record, err := decodeRecord(line)
 		if err != nil {
-			return Probe{}, err
+			return journalRead{}, err
 		}
 		if !verified {
 			if bookmark.Key == "" || record.Key != bookmark.Key {
@@ -233,7 +237,7 @@ func parseJournal(input io.Reader, bookmark Bookmark) (Probe, error) {
 		result.Bookmark = Bookmark{Cursor: record.Cursor, Key: record.Key}
 	}
 	if err := scanner.Err(); err != nil {
-		return Probe{}, fmt.Errorf("read journal output: %w", err)
+		return journalRead{}, fmt.Errorf("read journal output: %w", err)
 	}
 	if !verified {
 		result.Gap = true
@@ -251,10 +255,10 @@ func decodeRecord(line []byte) (Record, error) {
 		return Record{}, fmt.Errorf("invalid journal JSON")
 	}
 	text := func(key string) string { value, _ := fields[key].(string); return value }
-	record := Record{Cursor: text("__CURSOR"), BootID: text("_BOOT_ID"), Message: journalText(fields["MESSAGE"])}
+	record := Record{Cursor: text("__CURSOR"), Message: journalText(fields["MESSAGE"])}
 	var err error
 	record.TimeUS, err = strconv.ParseInt(text("__REALTIME_TIMESTAMP"), 10, 64)
-	if err != nil || record.TimeUS <= 0 || record.Cursor == "" || record.BootID == "" {
+	if err != nil || record.TimeUS <= 0 || record.Cursor == "" || text("_BOOT_ID") == "" {
 		return Record{}, fmt.Errorf("journal entry lacks identity metadata")
 	}
 	delete(fields, "__CURSOR")

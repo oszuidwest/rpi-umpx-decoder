@@ -67,7 +67,6 @@ type DeadLetter struct {
 type State struct {
 	Version         int         `json:"version"`
 	Bookmark        Bookmark    `json:"bookmark"`
-	BootID          string      `json:"-"`
 	LastObserved    time.Time   `json:"-"`
 	LastMonotonic   float64     `json:"-"`
 	LastPCM         PCM         `json:"-"`
@@ -154,8 +153,9 @@ func (e *Engine) observed(s *State, now time.Time) error {
 func (e *Engine) Step(s *State, p *Probe, now time.Time) error {
 	continuous := !s.LastObserved.IsZero() && now.Sub(s.LastObserved) >= 0 && now.Sub(s.LastObserved) <= 2*seconds(e.Config.PollSeconds)
 	if !continuous {
-		s.Incident.CleanSince = time.Time{}
-		s.Stalled = 0
+		// A restart, a polling gap or Failed starts a fresh session. Its
+		// recovery clock restarts too, because impact or unknown always runs.
+		s.Stalled, s.ExplicitFaults, s.NotHealthySince = 0, 0, time.Time{}
 	}
 	e.observeService(s, p, now, continuous)
 	p.Reason = p.unknownReason()
@@ -173,9 +173,7 @@ func (e *Engine) Step(s *State, p *Probe, now time.Time) error {
 	// The current read can still report an incident while journal continuity is
 	// uncertain. Neither EOF nor ActiveState alone permits recovery.
 	if p.Reason != "" || (!progress && fault == "") {
-		if p.Reason == "" {
-			p.Reason = "playback pointers have not both progressed yet"
-		}
+		p.because("playback pointers have not both progressed yet")
 		if err := e.unknown(s, now, p.Reason); err != nil {
 			return err
 		}
@@ -183,7 +181,7 @@ func (e *Engine) Step(s *State, p *Probe, now time.Time) error {
 		return err
 	}
 	s.Bookmark = p.Bookmark
-	s.BootID, s.LastPCM, s.LastPID = p.BootID, p.PCM, p.MainPID
+	s.LastPCM, s.LastPID = p.PCM, p.MainPID
 	if p.Active == "unknown" {
 		s.LastPID = 0 // a failed status read cannot establish a restart baseline
 	}
@@ -214,18 +212,13 @@ func (e *Engine) recover(s *State, now time.Time, playbackOK bool) error {
 }
 
 func (e *Engine) observeService(s *State, p *Probe, now time.Time, continuous bool) {
-	if !continuous || s.BootID != p.BootID {
-		s.ExplicitFaults = 0
-		s.NotHealthySince = time.Time{}
-	}
 	if s.NotHealthySince.IsZero() {
 		s.NotHealthySince = now
 	}
-	if continuous && s.BootID == p.BootID && s.LastPID > 0 && p.Active != "unknown" && p.MainPID != s.LastPID {
+	if continuous && s.LastPID > 0 && p.Active != "unknown" && p.MainPID != s.LastPID {
 		// A crash loop can reach RUNNING between restarts, so repeated restarts
 		// escalate like repeated buffer starvation.
-		cutoff := now.Add(-seconds(e.Config.CriticalWindowSecs))
-		s.Restarts = append(slices.DeleteFunc(s.Restarts, func(t time.Time) bool { return t.Before(cutoff) }), now)
+		s.Restarts = append(e.inWindow(s.Restarts, now), now)
 		if len(s.Restarts) >= e.Config.CriticalCount {
 			e.impact(s, now, "critical", fmt.Sprintf("decoder service restarting repeatedly (%d restarts within %s, latest MainPID %d → %d)", len(s.Restarts), seconds(e.Config.CriticalWindowSecs), s.LastPID, p.MainPID), false)
 		} else {
@@ -245,15 +238,14 @@ func (e *Engine) starting(s *State, p *Probe, now time.Time) bool {
 }
 
 func (e *Engine) playback(s *State, p *Probe, continuous, starting bool) (progress bool, fault string) {
+	unobserved := false
 	switch {
 	case p.Active == "unknown":
-		s.ExplicitFaults = 0
-		return false, ""
+		unobserved = true
 	case p.Active != "active" || p.MainPID <= 0:
 		fault = "decoder service is not active"
 	case p.PCM.State == "unavailable":
-		s.ExplicitFaults = 0
-		return false, ""
+		unobserved = true
 	case p.PCM.State != "RUNNING":
 		fault = "playback PCM is not running (" + p.PCM.State + ")"
 	}
@@ -262,14 +254,12 @@ func (e *Engine) playback(s *State, p *Probe, continuous, starting bool) (progre
 		return false, s.confirmFault(p, fault, starting)
 	}
 	s.ExplicitFaults = 0
-	if p.PCM.Owner != p.MainPID {
+	if unobserved || p.PCM.Owner != p.MainPID {
 		return false, ""
 	}
-	same := continuous && s.BootID == p.BootID && s.LastPID == p.MainPID && s.LastPCM.Owner == p.PCM.Owner && s.LastPCM.Trigger == p.PCM.Trigger && s.LastPCM.State == "RUNNING" && p.Monotonic > s.LastMonotonic
+	same := continuous && s.LastPID == p.MainPID && s.LastPCM.Owner == p.PCM.Owner && s.LastPCM.Trigger == p.PCM.Trigger && s.LastPCM.State == "RUNNING" && p.Monotonic > s.LastMonotonic
 	if !same {
-		if p.Reason == "" {
-			p.Reason = freshBaselineReason
-		}
+		p.because(freshBaselineReason)
 		s.Stalled = 0
 		return false, ""
 	}
@@ -292,16 +282,12 @@ func (e *Engine) playback(s *State, p *Probe, continuous, starting bool) (progre
 func (s *State) confirmFault(p *Probe, fault string, starting bool) string {
 	if starting {
 		s.ExplicitFaults = 0
-		if p.Reason == "" {
-			p.Reason = "decoder starting (" + fault + ")"
-		}
+		p.because("decoder starting (" + fault + ")")
 		return ""
 	}
 	s.ExplicitFaults = min(s.ExplicitFaults+1, explicitFaultChecks)
 	if s.ExplicitFaults < explicitFaultChecks {
-		if p.Reason == "" {
-			p.Reason = fault + " (awaiting confirmation)"
-		}
+		p.because(fault + " (awaiting confirmation)")
 		return ""
 	}
 	return fault
@@ -327,8 +313,7 @@ func (e *Engine) record(s *State, record Record, now time.Time) {
 	}
 	s.Incident.Records++
 	if starvation {
-		cutoff := eventTime.Add(-seconds(e.Config.CriticalWindowSecs))
-		s.Recent = slices.DeleteFunc(s.Recent, func(t time.Time) bool { return t.Before(cutoff) || t.After(eventTime) })
+		s.Recent = slices.DeleteFunc(e.inWindow(s.Recent, eventTime), func(t time.Time) bool { return t.After(eventTime) })
 		s.Recent = append(s.Recent, eventTime)
 		if len(s.Recent) >= e.Config.CriticalCount {
 			s.Incident.Severity = "critical"
@@ -337,6 +322,12 @@ func (e *Engine) record(s *State, record Record, now time.Time) {
 			s.Recent = s.Recent[len(s.Recent)-e.Config.CriticalCount:]
 		}
 	}
+}
+
+// inWindow drops times older than critical_window_seconds before end.
+func (e *Engine) inWindow(times []time.Time, end time.Time) []time.Time {
+	cutoff := end.Add(-seconds(e.Config.CriticalWindowSecs))
+	return slices.DeleteFunc(times, func(t time.Time) bool { return t.Before(cutoff) })
 }
 
 func (e *Engine) impact(s *State, when time.Time, severity, reason string, historical bool) {

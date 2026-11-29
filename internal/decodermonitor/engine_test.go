@@ -9,13 +9,13 @@ import (
 )
 
 func healthyProbe(at time.Time, frame uint64) *Probe {
-	return &Probe{BootID: "boot-a", Monotonic: float64(at.Unix()),
-		CaughtUp: true, Active: "active", MainPID: 100,
+	return &Probe{journalRead: journalRead{CaughtUp: true}, Monotonic: float64(at.Unix()),
+		Active: "active", MainPID: 100,
 		PCM: PCM{State: "RUNNING", Owner: 100, Trigger: "stream-a", Hardware: frame, Applied: frame + 4096}}
 }
 
 func impactRecord(at time.Time) Record {
-	return Record{TimeUS: at.UnixMicro(), Message: "warning: Buffer empty: had to jump", Cursor: at.String(), Key: at.String(), BootID: "boot-a"}
+	return Record{TimeUS: at.UnixMicro(), Message: "warning: Buffer empty: had to jump", Cursor: at.String(), Key: at.String()}
 }
 
 func advance(t *testing.T, e *Engine, state *State, p *Probe, at time.Time) {
@@ -282,10 +282,6 @@ func TestEngineExplicitFaultsRequireContinuousPolls(t *testing.T) {
 		}},
 		{"clock_rewind", func(_ *testing.T, _ *Engine, _ *State, at time.Time) time.Time {
 			return at.Add(-20 * time.Second)
-		}},
-		{"boot_changed", func(_ *testing.T, _ *Engine, s *State, at time.Time) time.Time {
-			s.BootID = "previous-boot"
-			return at
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

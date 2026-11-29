@@ -214,10 +214,6 @@ func TestEngineRestartRequiresKnownPreviousPID(t *testing.T) {
 			return at
 		}},
 		{"polling_gap", func(_ *testing.T, _ *Engine, _ *State, _ *Probe, at time.Time) time.Time { return at.Add(time.Minute) }},
-		{"boot_change", func(_ *testing.T, _ *Engine, _ *State, p *Probe, at time.Time) time.Time {
-			p.BootID = "boot-b"
-			return at
-		}},
 		{"failed_poll", func(t *testing.T, e *Engine, s *State, _ *Probe, at time.Time) time.Time {
 			if err := e.Failed(s, at, "probe read failed"); err != nil {
 				t.Fatal(err)
@@ -260,37 +256,26 @@ func TestEngineRestartRequiresKnownPreviousPID(t *testing.T) {
 }
 
 func TestEngineStartupBoundResetsAfterObservationBreak(t *testing.T) {
-	for _, tc := range []struct {
-		name string
-		gap  time.Duration
-		boot string
-	}{
-		{"polling_gap", time.Minute, "boot-a"},
-		{"boot_change", 0, "boot-b"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			cfg := DefaultConfig()
-			cfg.UnknownSeconds = 3600
-			e, s := Engine{cfg}, State{Version: 1}
-			at := time.Now()
-			for elapsed := 0; elapsed < cfg.StartupGraceSeconds; elapsed += 10 {
-				now := at.Add(seconds(elapsed))
-				p := healthyProbe(now, 0)
-				p.Active, p.MainPID = "activating", 0
-				advance(t, &e, &s, p, now)
-			}
-			at = at.Add(seconds(cfg.StartupGraceSeconds) + tc.gap)
-			for elapsed := 0; elapsed <= 20; elapsed += 10 {
-				now := at.Add(seconds(elapsed))
-				p := healthyProbe(now, 0)
-				p.Active, p.MainPID, p.BootID = "activating", 0, tc.boot
-				advance(t, &e, &s, p, now)
-				if s.Incident.ID != 0 || len(s.Outbox) != 0 || s.observing() {
-					t.Fatalf("unobserved time consumed startup grace: %+v", s)
-				}
-			}
-		})
+	t.Parallel()
+	cfg := DefaultConfig()
+	cfg.UnknownSeconds = 3600
+	e, s := Engine{cfg}, State{Version: 1}
+	at := time.Now()
+	for elapsed := 0; elapsed < cfg.StartupGraceSeconds; elapsed += 10 {
+		now := at.Add(seconds(elapsed))
+		p := healthyProbe(now, 0)
+		p.Active, p.MainPID = "activating", 0
+		advance(t, &e, &s, p, now)
+	}
+	at = at.Add(seconds(cfg.StartupGraceSeconds) + time.Minute) // polling gap
+	for elapsed := 0; elapsed <= 20; elapsed += 10 {
+		now := at.Add(seconds(elapsed))
+		p := healthyProbe(now, 0)
+		p.Active, p.MainPID = "activating", 0
+		advance(t, &e, &s, p, now)
+		if s.Incident.ID != 0 || len(s.Outbox) != 0 || s.observing() {
+			t.Fatalf("unobserved time consumed startup grace: %+v", s)
+		}
 	}
 }
 

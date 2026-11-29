@@ -31,7 +31,6 @@ func testProcRoot(t *testing.T) string {
 	t.Helper()
 	dir := t.TempDir()
 	for name, content := range map[string]string{
-		"sys/kernel/random/boot_id":          "a-boot\n",
 		"uptime":                             "123.45 67.89\n",
 		"asound/hifiberry/pcm0p/sub0/status": "state: RUNNING\nowner_pid: 321\ntrigger_time: 123.456\nhw_ptr: 1000\nappl_ptr: 2000\n",
 		"321/status":                         "Name: MicroMPX\nTgid: 100\n",
@@ -81,7 +80,7 @@ func TestLocalProbeJournalFailuresKeepBookmarkAndPCM(t *testing.T) {
 			if result.Bookmark != bookmark || !result.Gap || result.CaughtUp || len(result.Records) != 0 {
 				t.Fatalf("failed journal read advanced or trusted: %+v", result)
 			}
-			if result.BootID != "a-boot" || result.Monotonic != 123.45 || result.Active != "active" || result.MainPID != 100 || result.StatusErr != nil ||
+			if result.Monotonic != 123.45 || result.Active != "active" || result.MainPID != 100 || result.StatusErr != nil ||
 				result.PCM.State != "RUNNING" || result.PCM.Owner != 100 || result.PCM.Hardware != 1000 || result.PCM.Applied != 2000 {
 				t.Fatalf("journal failure blinded independent observations: %+v", result)
 			}
