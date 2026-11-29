@@ -664,3 +664,17 @@ func TestEngineStarvationEscalationNamesItsReason(t *testing.T) {
 		t.Fatalf("critical notice does not name the escalation: %q %s", got, s.Outbox[0].Body)
 	}
 }
+
+// A record from the future, for example after a clock step, is not proof of
+// a live outage.
+func TestEngineFutureRecordIsHistorical(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	p := healthyProbe(at, 0)
+	p.Records = []Record{impactRecord(at.Add(time.Minute))}
+	advance(t, &e, &s, p, at)
+	if got := subjects(&s); !s.Incident.Historical || len(got) != 1 || !strings.HasPrefix(got[0], "[RETROSPECTIVE WARNING]") {
+		t.Fatalf("future record announced as live: %+v %q", s.Incident, got)
+	}
+}
