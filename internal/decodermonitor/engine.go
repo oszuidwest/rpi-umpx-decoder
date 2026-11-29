@@ -61,7 +61,7 @@ type DeadLetter struct {
 	Failed time.Time `json:"failed"`
 }
 
-// State includes both transport incidents and separate monitoring uncertainty.
+// State includes both decoder incidents and separate monitoring uncertainty.
 // The playback baseline is not persisted: after a restart the first poll is
 // never continuous, so the watchdog starts from a fresh baseline.
 type State struct {
