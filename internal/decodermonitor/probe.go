@@ -21,7 +21,13 @@ import (
 	"unicode"
 )
 
-const maxRecords = 512
+// One poll takes at least twice the ~22,000 lines a minute that the decoder
+// logs during a stream fault; a slower reader falls behind and its impact
+// records turn historical.
+const (
+	maxRecords    = 8192
+	maxBatchBytes = 8 << 20
+)
 
 // Bookmark keeps the opaque journal cursor and the canonical entry fingerprint.
 // The overlap entry, not a comparison of opaque cursor strings, checks continuity.
@@ -322,7 +328,7 @@ func parseJournal(input io.Reader, bookmark Bookmark) (journalRead, bool, error)
 		// the budget cannot discard the batch.
 		if verified {
 			size += len(line) + 1
-			if size > maxDocument || len(result.Records) >= maxRecords {
+			if size > maxBatchBytes || len(result.Records) >= maxRecords {
 				return result, false, nil
 			}
 		}

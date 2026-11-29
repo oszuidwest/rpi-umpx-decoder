@@ -81,15 +81,41 @@ func TestJournalOverlapIsNotChargedToBatchBudget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Together the two lines exceed the batch budget by one byte.
-	base := len(journalLine(t, "next", "", "1792397610000000"))
-	next := journalLine(t, "next", strings.Repeat("n", maxDocument+1-len(overlap)-base), "1792397610000000")
-	if len(overlap)+len(next) != maxDocument+1 {
-		t.Fatalf("fixture size %d", len(overlap)+len(next))
+	// Together the lines exceed the batch budget by one byte; each new line
+	// stays under the per-line limit.
+	const lines = 4
+	base := len(journalLine(t, "n0", "", "1792397610000000"))
+	remaining := maxBatchBytes + 1 - len(overlap)
+	input := overlap
+	for i := range lines {
+		size := remaining / lines
+		if i == lines-1 {
+			size = remaining - (lines-1)*size
+		}
+		input += journalLine(t, fmt.Sprintf("n%d", i), strings.Repeat("n", size-base), "1792397610000000")
 	}
-	result, eof, err := parseJournal(strings.NewReader(overlap+next), Bookmark{Cursor: record.Cursor, Key: record.Key})
-	if err != nil || !eof || !result.CaughtUp || result.Gap || len(result.Records) != 1 || result.Bookmark.Cursor != "next" {
+	if len(input) != maxBatchBytes+1 {
+		t.Fatalf("fixture size %d", len(input))
+	}
+	result, eof, err := parseJournal(strings.NewReader(input), Bookmark{Cursor: record.Cursor, Key: record.Key})
+	if err != nil || !eof || !result.CaughtUp || result.Gap || len(result.Records) != lines || result.Bookmark.Cursor != "n3" {
 		t.Fatalf("large overlap entry blocked the next record: records=%d caught_up=%v bookmark=%v err=%v", len(result.Records), result.CaughtUp, result.Bookmark.Cursor, err)
+	}
+}
+
+// A stream fault logs about 22,000 lines a minute of up to ~430 bytes; one
+// 10 s poll must take twice that, or impact records age into history.
+func TestJournalBatchTakesTwiceTheFaultRate(t *testing.T) {
+	t.Parallel()
+	const perPoll = 2 * 22000 * 10 / 60
+	base := len(journalLine(t, "c0000", "", "1792397600000000"))
+	var input strings.Builder
+	for i := range perPoll {
+		input.WriteString(journalLine(t, fmt.Sprintf("c%04d", i), "Buffer filling"+strings.Repeat(".", 430-base-len("Buffer filling")), "1792397600000000"))
+	}
+	result, eof, err := parseJournal(strings.NewReader(input.String()), Bookmark{})
+	if err != nil || !eof || !result.CaughtUp || len(result.Records) != perPoll {
+		t.Fatalf("one poll fell behind a stream fault: records=%d of %d (%d bytes) caught_up=%v err=%v", len(result.Records), perPoll, input.Len(), result.CaughtUp, err)
 	}
 }
 
