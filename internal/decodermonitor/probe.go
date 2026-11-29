@@ -293,7 +293,7 @@ func (p *LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journa
 		return journalRead{}, fmt.Errorf("start journal reader: %w", err)
 	}
 	result, eof, readErr := parseJournal(pipe, bookmark)
-	if readErr != nil || !eof {
+	if !eof {
 		// journalctl may still be writing; the exit status of a canceled
 		// reader says nothing about the journal.
 		cancel()
