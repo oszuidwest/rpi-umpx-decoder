@@ -315,7 +315,10 @@ func (e *Engine) record(s *State, record Record, now time.Time) {
 	s.Incident.Records++
 	if starvation {
 		s.Recent = slices.DeleteFunc(e.inWindow(s.Recent, eventTime), func(t time.Time) bool { return t.After(eventTime) })
-		s.Recent = append(s.Recent, eventTime)
+		// A gap re-read returns records already seen; count each one once.
+		if !slices.ContainsFunc(s.Recent, eventTime.Equal) {
+			s.Recent = append(s.Recent, eventTime)
+		}
 		if len(s.Recent) >= e.Config.CriticalCount {
 			s.Incident.Severity = "critical"
 		}

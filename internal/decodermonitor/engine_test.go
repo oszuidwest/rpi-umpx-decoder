@@ -603,3 +603,21 @@ func TestEngineJournalErrorKeepsBookmark(t *testing.T) {
 		t.Fatalf("unreadable journal moved the bookmark: %+v", s.Bookmark)
 	}
 }
+
+func TestEngineGapRereadCountsStarvationOnce(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	records := []Record{impactRecord(at.Add(-2 * time.Second)), impactRecord(at.Add(-time.Second))}
+	p := healthyProbe(at, 0)
+	p.Records = records
+	advance(t, &e, &s, p, at)
+	// The next poll lost continuity and re-reads the same records.
+	at = at.Add(10 * time.Second)
+	p = healthyProbe(at, 1920000)
+	p.Records = records
+	advance(t, &e, &s, p, at)
+	if s.Incident.Severity != "warning" || len(s.Recent) != 2 {
+		t.Fatalf("re-read records were counted twice: %+v recent=%v", s.Incident, s.Recent)
+	}
+}
