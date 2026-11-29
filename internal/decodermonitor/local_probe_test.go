@@ -183,8 +183,8 @@ esac
 			t.Fatalf("backfill reused the missing cursor: %q", args)
 		}
 		var since int64
-		if _, err := fmt.Sscanf(args[len(args)-1], "--since=@%d", &since); err != nil || since < before.Add(-time.Minute).Unix() || since > time.Now().Add(-time.Minute).Unix() {
-			t.Fatalf("backfill did not request the last minute: %q", args)
+		if _, err := fmt.Sscanf(args[len(args)-1], "--since=@%d", &since); err != nil || since <= before.Add(-time.Minute).Unix() || since > time.Now().Add(-time.Minute).Unix()+1 {
+			t.Fatalf("backfill window is not just under one minute: %q", args)
 		}
 	}
 }

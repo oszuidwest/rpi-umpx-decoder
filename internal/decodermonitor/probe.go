@@ -264,7 +264,10 @@ func (p *LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journa
 		}
 		return p.journalctl(ctx, bookmark, "--no-tail", "--cursor="+bookmark.Cursor)
 	}
-	since := time.Now().Add(-time.Minute).Unix()
+	// The window is just under one minute (the cutoff rounds up to a whole
+	// second): shorter than the minimum recovery_seconds, so a replayed record
+	// can never belong to an incident that has already recovered.
+	since := time.Now().Add(-time.Minute).Unix() + 1
 	result, err := p.journalctl(ctx, bookmark, "--no-tail", "--since=@"+strconv.FormatInt(since, 10))
 	if err != nil || len(result.Records) != 0 {
 		return result, err
