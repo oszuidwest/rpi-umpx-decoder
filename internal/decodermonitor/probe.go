@@ -317,10 +317,6 @@ func parseJournal(input io.Reader, bookmark Bookmark) (journalRead, bool, error)
 	verified, size := bookmark.Cursor == "", 0
 	for scanner.Scan() {
 		line := scanner.Bytes()
-		size += len(line) + 1
-		if size > maxDocument || len(result.Records) >= maxRecords {
-			return result, false, nil
-		}
 		record, err := decodeRecord(line)
 		if err != nil {
 			return journalRead{}, false, err
@@ -332,6 +328,11 @@ func parseJournal(input io.Reader, bookmark Bookmark) (journalRead, bool, error)
 			}
 			verified = true
 			continue
+		}
+		// The overlap entry is not charged: a batch must always fit one new record.
+		size += len(line) + 1
+		if size > maxDocument || len(result.Records) >= maxRecords {
+			return result, false, nil
 		}
 		result.Records = append(result.Records, record)
 		result.Bookmark = Bookmark{Cursor: record.Cursor, Key: record.Key}

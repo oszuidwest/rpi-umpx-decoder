@@ -73,6 +73,25 @@ func TestJournalBoundsAndMalformedRecords(t *testing.T) {
 	}
 }
 
+func TestJournalOverlapIsNotChargedToBatchBudget(t *testing.T) {
+	t.Parallel()
+	overlap := journalLine(t, "saved", strings.Repeat("o", maxDocument/2), "1792397600000000")
+	record, err := decodeRecord([]byte(overlap))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Together the two lines exceed the batch budget by one byte.
+	base := len(journalLine(t, "next", "", "1792397610000000"))
+	next := journalLine(t, "next", strings.Repeat("n", maxDocument+1-len(overlap)-base), "1792397610000000")
+	if len(overlap)+len(next) != maxDocument+1 {
+		t.Fatalf("fixture size %d", len(overlap)+len(next))
+	}
+	result, eof, err := parseJournal(strings.NewReader(overlap+next), Bookmark{Cursor: record.Cursor, Key: record.Key})
+	if err != nil || !eof || !result.CaughtUp || result.Gap || len(result.Records) != 1 || result.Bookmark.Cursor != "next" {
+		t.Fatalf("large overlap entry blocked the next record: records=%d caught_up=%v bookmark=%v err=%v", len(result.Records), result.CaughtUp, result.Bookmark.Cursor, err)
+	}
+}
+
 func TestJournalNonTextualAndLargeMessagesAdvance(t *testing.T) {
 	t.Parallel()
 	byteArray := func(cursor, message string) string {
