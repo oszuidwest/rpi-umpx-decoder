@@ -23,7 +23,7 @@ func testEngine(tweaks ...func(*Config)) (Engine, State) {
 	for _, tweak := range tweaks {
 		tweak(&cfg)
 	}
-	return Engine{cfg}, State{Version: 1}
+	return Engine{Config: cfg}, State{Version: 1}
 }
 
 // fillOutbox appends maxOutbox copies of mail with IDs 1 to maxOutbox.
@@ -178,6 +178,7 @@ func TestEngineUnknownGapAndDelayedBackfill(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine()
 	at := time.Now()
+	e.Started = at // records from before the watch started are backfill
 	p := healthyProbe(at, 0)
 	p.Gap, p.CaughtUp = true, false
 	p.Records = []Record{impactRecord(at.Add(-10 * time.Minute))}
@@ -421,6 +422,7 @@ func TestEngineRetrospectiveIncidentAnnouncesLiveRecurrenceAndEscalation(t *test
 	t.Parallel()
 	e, s := testEngine()
 	at := time.Now()
+	e.Started = at // records from before the watch started are backfill
 	p := healthyProbe(at, 0)
 	p.Records = []Record{impactRecord(at.Add(-time.Hour))}
 	advance(t, &e, &s, p, at)
@@ -467,6 +469,7 @@ func TestEngineBacklogDuringWatchIsLive(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine()
 	start := time.Now()
+	e.Started = start
 	advance(t, &e, &s, healthyProbe(start, 0), start)
 	at := start.Add(10 * time.Minute)
 	p := healthyProbe(at, 1920000)

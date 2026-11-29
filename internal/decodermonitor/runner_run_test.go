@@ -143,3 +143,33 @@ func TestRunnerRunStopsWhenStateWriteFails(t *testing.T) {
 		}
 	})
 }
+
+// Run starts the watch before its first probe, so a record logged while that
+// probe reads the journal is live, not backfill.
+func TestRunnerRecordDuringFirstReadIsLive(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg, store := testStore(t)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		var reads uint64
+		probe := probeFunc(func(context.Context, Bookmark) (Probe, error) {
+			reads++
+			at := time.Now()
+			p := healthyProbe(at, reads*1920000)
+			if reads == 1 {
+				p.Records = []Record{impactRecord(at)}
+			} else {
+				cancel() // stop after the first poll has committed
+			}
+			return *p, nil
+		})
+		r := Runner{Config: cfg, Store: store, Probe: probe}
+		if err := r.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
+			t.Fatal(err)
+		}
+		s, err := store.Snapshot()
+		if err != nil || s.Incident.ID == 0 || s.Incident.Historical {
+			t.Fatalf("record logged during the first read became backfill: %+v %v", s.Incident, err)
+		}
+	})
+}
