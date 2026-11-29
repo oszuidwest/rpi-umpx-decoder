@@ -247,7 +247,7 @@ func (e *Engine) playback(s *State, p *Probe, continuous, starting bool) (progre
 		return false, s.confirmFault(p, fault, starting)
 	}
 	s.ExplicitFaults = 0
-	if unobserved || p.PCM.Owner != p.MainPID {
+	if unobserved {
 		return false, ""
 	}
 	same := continuous && s.LastPID == p.MainPID && s.LastPCM.Owner == p.PCM.Owner && s.LastPCM.Trigger == p.PCM.Trigger && s.LastPCM.State == "RUNNING" && p.Monotonic > s.LastMonotonic
