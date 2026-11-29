@@ -45,13 +45,13 @@ sudo install -m 0644 deploy/micrompx-watchdog.service /etc/systemd/system/microm
 If the account already exists, inspect and reuse it instead of re-running `useradd`. The example config sets only `site`, `email_file`, `send_mail` and `heartbeat_url`; every other setting takes its default from the table below. Set the location name and mail settings before enabling real mail. The default `pcm_status` is the usual HiFiBerry DAC+ card ID. Confirm it per installation with `cat /proc/asound/cards`, and add `pcm_status` to the config if it differs. Use a stable ALSA card ID, not an assumed `card1` number. Select the primary MPX output, not the optional headphone output. Confirm that the status owner belongs to `micrompx.service` and that both counters advance under normal playback. The owner can be a thread of the decoder, so its PID can differ from `MainPID` (on a Raspberry Pi 4 with Debian 12: MainPID 703, owner 706).
 
 ```sh
-sudo -u micrompx-watchdog /usr/local/bin/micrompx-watchdog -check
+sudo -u micrompx-watchdog -g systemd-journal /usr/local/bin/micrompx-watchdog -check
 sudo systemctl daemon-reload
 sudo systemctl enable --now micrompx-watchdog.service
 sudo journalctl -u micrompx-watchdog.service -f
 ```
 
-`-check` validates the watchdog configuration. When `send_mail` is `true`, it also checks the M365 file's shape and permissions. It cannot detect placeholder credentials. It also fails when `journalctl --list-boots -n 1` does not show the current boot. It does not poll hardware, write state, fetch an OAuth token or send mail. The service supplies journal-group membership.
+`-check` validates the watchdog configuration. When `send_mail` is `true`, it also checks the M365 file's shape and permissions. It cannot detect placeholder credentials. It also fails when `journalctl --list-boots -n 1` does not show the current boot. It does not poll hardware, write state, fetch an OAuth token or send mail. The account is not in the `systemd-journal` group; the service gets it through `SupplementaryGroups`, so run `-check` with `-g systemd-journal` as shown.
 
 Test actual access and the service sandbox with `send_mail: false` first. Preview notifications are logged as not sent. Real mail queued before sending was turned off is kept until sending is enabled again; it does not block previews or the heartbeat. After preview validation, stop only the watchdog, change `send_mail` to `true`, run `-check`, and start only the watchdog again. This does not restart MicroMPX. An open preview incident may next notify at its escalation or reminder rather than open a second incident.
 
