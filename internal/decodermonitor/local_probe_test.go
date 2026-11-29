@@ -165,6 +165,9 @@ esac
 	}
 	for i, call := range calls[:2] {
 		args := strings.Split(strings.TrimSpace(call), "\n")
+		if !slices.Contains(args, "--unit=micrompx.service") {
+			t.Fatalf("read %d is not scoped to the decoder unit: %q", i, args)
+		}
 		if !slices.Contains(args, "--output-fields=MESSAGE") {
 			t.Fatalf("read %d omitted MESSAGE output restriction: %q", i, args)
 		}
