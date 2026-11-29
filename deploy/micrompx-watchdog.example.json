@@ -1,0 +1,6 @@
+{
+  "site": "Example transmitter",
+  "email_file": "/etc/micrompx-watchdog/m365.json",
+  "send_mail": false,
+  "heartbeat_url": ""
+}
