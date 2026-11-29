@@ -320,7 +320,7 @@ func (e *Engine) record(s *State, record Record, now time.Time) {
 			s.Recent = append(s.Recent, eventTime)
 		}
 		if len(s.Recent) >= e.Config.CriticalCount {
-			s.Incident.Severity = "critical"
+			e.impact(s, eventTime, "critical", fmt.Sprintf("decoder reported buffer starvation %d times within %s", len(s.Recent), seconds(e.Config.CriticalWindowSecs)), historical)
 		}
 		if len(s.Recent) > e.Config.CriticalCount {
 			s.Recent = s.Recent[len(s.Recent)-e.Config.CriticalCount:]

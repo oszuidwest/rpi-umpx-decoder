@@ -621,3 +621,21 @@ func TestEngineGapRereadCountsStarvationOnce(t *testing.T) {
 		t.Fatalf("re-read records were counted twice: %+v recent=%v", s.Incident, s.Recent)
 	}
 }
+
+func TestEngineStarvationEscalationNamesItsReason(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	s.Incident = Incident{ID: 1, Opened: at, Severity: "warning", Reason: "decoder service restarted or stopped (MainPID 100 → 200)"}
+	s.NextID = 1
+	p := healthyProbe(at, 0)
+	p.Records = []Record{impactRecord(at.Add(-2 * time.Second)), impactRecord(at.Add(-time.Second)), impactRecord(at)}
+	advance(t, &e, &s, p, at)
+	want := "decoder reported buffer starvation 3 times within 1m0s"
+	if s.Incident.Severity != "critical" || s.Incident.Reason != want {
+		t.Fatalf("escalation kept the earlier reason: %+v", s.Incident)
+	}
+	if got := subjects(&s); len(got) != 1 || !strings.HasPrefix(got[0], "[CRITICAL]") || !strings.Contains(s.Outbox[0].Body, "Reason: "+want+"\n") {
+		t.Fatalf("critical notice does not name the escalation: %q %s", got, s.Outbox[0].Body)
+	}
+}
