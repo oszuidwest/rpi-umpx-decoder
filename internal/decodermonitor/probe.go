@@ -180,10 +180,10 @@ func (p *LocalProbe) systemJournal() error {
 	return errors.New("no system journal file")
 }
 
-// CheckJournal fails unless journald holds records of the current boot. This
-// also catches a stale system.journal left after Storage=none, which the
-// per-poll file check cannot. systemd 252 ignores -n with --list-boots, so
-// the whole list is searched.
+// CheckJournal fails unless journald holds records of the current boot. It
+// does not prove journald still writes: an old system.journal with records of
+// this boot passes. systemd 252 ignores -n with --list-boots, so the whole
+// list is searched.
 func (p *LocalProbe) CheckJournal(ctx context.Context) error {
 	root, err := os.OpenRoot(cmp.Or(p.procRoot, "/proc"))
 	if err != nil {
@@ -342,13 +342,29 @@ func (p *LocalProbe) journalctl(ctx context.Context, bookmark Bookmark, position
 // monitoring unknown until the file is removed.
 func unskippedDiagnostic(stderr string) string {
 	for line := range strings.SplitSeq(strings.TrimSuffix(stderr, "\n"), "\n") {
-		// Only archived files may be skipped: without the active system.journal
-		// the newest records are missing.
-		if !strings.HasSuffix(line, "ignoring file.") || strings.Contains(line, "/system.journal ") {
+		if !skippableFile(line) {
 			return cmp.Or(line, "empty line")
 		}
 	}
 	return ""
+}
+
+// skippableFile reports whether line is journalctl's notice of a damaged file
+// that cannot hold the newest decoder records: an archived journal
+// ("name@....journal"), a file journald set aside ("....journal~") or a user
+// journal. A damaged active system.journal
+// is never skippable.
+func skippableFile(line string) bool {
+	rest, ok := strings.CutPrefix(line, "Journal file ")
+	if !ok || !strings.HasSuffix(line, ", ignoring file.") {
+		return false
+	}
+	path, _, ok := strings.Cut(rest, " is ")
+	if !ok {
+		return false
+	}
+	name := filepath.Base(path)
+	return strings.Contains(name, "@") || strings.HasSuffix(name, ".journal~") || strings.HasPrefix(name, "user-")
 }
 
 // parseJournal reports eof when it read all output, rather than stopping at

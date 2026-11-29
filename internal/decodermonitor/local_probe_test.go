@@ -227,6 +227,8 @@ func TestLocalProbeAcceptsSkippedJournalFiles(t *testing.T) {
 func TestLocalProbeRejectsUnsafeSkipNotices(t *testing.T) {
 	for _, tc := range []struct{ name, stderr, want string }{
 		{"active_file", "echo 'Journal file /var/log/journal/m/system.journal is truncated, ignoring file.' >&2\n", "system.journal is truncated"},
+		{"other_notice", "echo 'Something else, ignoring file.' >&2\n", "Something else"},
+		{"unnamed_active", "echo 'Journal file /run/log/journal/m/system.journal is corrupted, ignoring file.' >&2\n", "system.journal is corrupted"},
 		{"truncated_stderr", "i=0\nwhile [ \"$i\" -lt 200 ]; do echo 'Journal file /var/log/journal/m/system@a.journal~ is truncated, ignoring file.' >&2; i=$((i+1)); done\necho 'Permission denied' >&2\n", "diagnostics exceed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
