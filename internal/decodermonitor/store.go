@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"sync"
+	"syscall"
 )
 
 // transactionName is the in-progress state.json write. The exclusive
@@ -76,7 +77,7 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) load() (State, error) {
-	f, err := s.root.OpenFile("state.json", os.O_RDONLY|openNonblock, 0)
+	f, err := s.root.OpenFile("state.json", os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return State{Version: 1}, nil
 	}

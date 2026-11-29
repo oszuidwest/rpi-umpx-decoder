@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -119,7 +120,7 @@ func LoadEmail(path string) (EmailConfig, error) {
 
 // readPrivateJSON rejects duplicate, unknown and case-variant keys.
 func readPrivateJSON(path string, target any) error {
-	f, err := os.OpenFile(path, os.O_RDONLY|openNonblock, 0) //nolint:gosec // Administrator-selected configuration path, never remote input.
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // Administrator-selected configuration path, never remote input.
 	if err != nil {
 		return fmt.Errorf("open configuration: %w", err)
 	}
@@ -135,7 +136,8 @@ func readPrivateJSON(path string, target any) error {
 	return nil
 }
 
-// readPrivate reads an owner-only regular file of at most limit bytes.
+// readPrivate reads an owner-only regular file of at most limit bytes. Callers
+// open with O_NONBLOCK, so a FIFO cannot block the open before it is rejected.
 func readPrivate(f *os.File, limit int64) ([]byte, error) {
 	info, err := f.Stat()
 	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0o077 != 0 {
