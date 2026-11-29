@@ -2,7 +2,7 @@ package decodermonitor
 
 import (
 	"bytes"
-	"encoding/json"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -89,10 +89,10 @@ func (s *Store) load() (State, error) {
 		return State{}, fmt.Errorf("watchdog state: %w", err)
 	}
 	var state State
-	err = json.Unmarshal(data, &state)
+	err = jsonv2.Unmarshal(data, &state, jsonv2.RejectUnknownMembers(true))
 	if err != nil {
 		// Decoder errors can quote local log messages kept in the state.
-		err = errors.New("not valid state JSON")
+		err = errors.New("not one JSON object without duplicate or unknown fields")
 	} else {
 		err = state.validate()
 	}
@@ -186,7 +186,7 @@ func (s *Store) Update(change func(*State) error) error {
 	if err := change(&state); err != nil {
 		return err
 	}
-	data, err := json.Marshal(state)
+	data, err := jsonv2.Marshal(state)
 	if err != nil {
 		return fmt.Errorf("encode watchdog state: %w", err)
 	}

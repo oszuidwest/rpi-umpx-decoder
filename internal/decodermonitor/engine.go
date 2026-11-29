@@ -51,7 +51,7 @@ type Mail struct {
 	Preview     bool      `json:"preview"`
 	Attempts    int       `json:"attempts"`
 	NextAttempt time.Time `json:"next_attempt"`
-	IncidentID  uint64    `json:"incident_id,omitempty"`
+	IncidentID  uint64    `json:"incident_id,omitzero"`
 }
 
 // deliverable reports whether m can leave the outbox under this config: real

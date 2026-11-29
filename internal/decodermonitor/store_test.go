@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"strings"
 	"testing"
@@ -447,5 +448,49 @@ func TestStoreRejectsInconsistentState(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStoreStrictRoundTrip(t *testing.T) {
+	t.Parallel()
+	cfg, store := testStore(t)
+	at := time.Date(2026, 11, 29, 8, 0, 0, 123456789, time.UTC)
+	want := State{
+		Version:  1,
+		Bookmark: Bookmark{Cursor: "s=1;i=2", Key: "proof"},
+		Recent:   []time.Time{at, at.Add(time.Second)},
+		Incident: Incident{ID: 1, Opened: at, LastImpact: at.Add(time.Second), LastNotice: at.Add(2 * time.Second),
+			Severity: "critical", Reason: "reason", FirstJournalCursor: "s=1", Records: 3, Historical: true,
+			NoticedSeverity: "warning", NoticedHistorical: true},
+		UnknownNoticed: true,
+		NextID:         3,
+		Outbox:         []Mail{{ID: 2, Created: at, Subject: "s", Body: "b", Preview: true, Attempts: 1, NextAttempt: at.Add(time.Minute), IncidentID: 1}},
+		DeadLetters:    []DeadLetter{{Mail: Mail{ID: 3, Created: at, Subject: "dead", Attempts: 5, NextAttempt: at}, Status: 400, Failed: at.Add(time.Hour)}},
+	}
+	if err := store.Update(func(s *State) error { *s = want; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	reopened := reopenStore(t, &cfg, store)
+	got, err := reopened.Snapshot()
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("state changed across a reopen:\n got %+v\nwant %+v\n%v", got, want, err)
+	}
+	if err := reopened.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, content := range []string{
+		`{"version":1,"next_id":0,"evidence":"x"}`,
+		`{"version":1,"next_id":0,"dead_letters":[{"id":0,"status":400,"note":"x"}]}`,
+		`{"version":1,"version":1}`,
+		`{"Version":1}`,
+	} {
+		if err := os.WriteFile(filepath.Join(cfg.StateDir, "state.json"), []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := OpenStore(&cfg)
+		if err == nil {
+			_ = reopened.Close()
+			t.Fatalf("lenient state parse accepted %s", content)
+		}
 	}
 }
