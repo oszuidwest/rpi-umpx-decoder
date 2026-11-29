@@ -364,7 +364,7 @@ func TestUnknownReasonLoggedAfterCommitAndRestart(t *testing.T) {
 			at := time.Now()
 			if err := store.Update(func(s *State) error {
 				s.UnknownNoticed, s.UnknownSince = false, at.Add(-time.Hour)
-				fillOutbox(s, &Mail{})
+				fillOutbox(s, &Mail{Preview: true})
 				return nil
 			}); err != nil {
 				t.Fatal(err)

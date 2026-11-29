@@ -191,18 +191,42 @@ func TestEngineUnknownGapAndDelayedBackfill(t *testing.T) {
 }
 
 func TestEngineOutboxBackpressureDoesNotDropMail(t *testing.T) {
-	t.Parallel()
-	e, s := testEngine()
-	fillOutbox(&s, &Mail{})
-	at := time.Now()
-	p := healthyProbe(at, 0)
-	p.Active = "inactive"
-	advance(t, &e, &s, p, at)
-	if err := e.Step(&s, p, at.Add(10*time.Second)); err == nil {
-		t.Fatal("full outbox silently dropped an incident")
-	}
-	if len(s.Outbox) != maxOutbox {
-		t.Fatal("pending mail was discarded")
+	for _, tc := range []struct {
+		name     string
+		sendMail bool
+		queued   []Mail
+		full     bool
+	}{
+		{"previews", false, []Mail{{Preview: true}}, true},
+		{"real_mail", true, []Mail{{}}, true},
+		// Real mail kept while sending is off cannot drain and must not
+		// block the previews that stand in for it.
+		{"parked_real_mail", false, []Mail{{}}, false},
+		{"parked_and_previews", false, []Mail{{}, {Preview: true}}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, s := testEngine(func(c *Config) { c.SendMail = tc.sendMail })
+			for _, mail := range tc.queued {
+				fillOutbox(&s, &mail)
+			}
+			s.NextID = uint64(len(s.Outbox))
+			queued := len(s.Outbox)
+			at := time.Now()
+			p := healthyProbe(at, 0)
+			p.Active = "inactive"
+			advance(t, &e, &s, p, at)
+			err := e.Step(&s, p, at.Add(10*time.Second))
+			if tc.full {
+				if !errors.Is(err, errOutboxFull) || len(s.Outbox) != queued {
+					t.Fatalf("full outbox silently dropped an incident or mail: %v outbox=%d", err, len(s.Outbox))
+				}
+				return
+			}
+			if err != nil || len(s.Outbox) != queued+1 || !s.Outbox[queued].Preview {
+				t.Fatalf("parked real mail blocked a preview: %v outbox=%d", err, len(s.Outbox))
+			}
+		})
 	}
 }
 

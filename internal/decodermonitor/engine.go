@@ -54,6 +54,21 @@ type Mail struct {
 	IncidentID  uint64    `json:"incident_id,omitempty"`
 }
 
+// deliverable reports whether m can leave the outbox under this config: real
+// mail kept while send_mail is off waits for delivery to be re-enabled.
+func (c *Config) deliverable(m *Mail) bool { return m.Preview || c.SendMail }
+
+// parked counts the mail in outbox that waits for send_mail to be re-enabled.
+func (c *Config) parked(outbox []Mail) int {
+	n := 0
+	for i := range outbox {
+		if !c.deliverable(&outbox[i]) {
+			n++
+		}
+	}
+	return n
+}
+
 // DeadLetter retains a mail removed from the outbox after permanent rejection.
 type DeadLetter struct {
 	Mail
@@ -94,7 +109,10 @@ func (s *State) nextID() uint64 { s.NextID++; return s.NextID }
 func (s *State) observing() bool { return s.UnknownSince.IsZero() }
 
 func (e *Engine) enqueue(s *State, now time.Time, subject, body string, incidentID uint64) error {
-	if len(s.Outbox) >= maxOutbox {
+	// Real mail kept while send_mail is off cannot drain, so it does not count.
+	// Real mail is only queued while sending is on and previews only while it
+	// is off, each below maxOutbox: the outbox never exceeds 2*maxOutbox.
+	if pending := len(s.Outbox) - e.Config.parked(s.Outbox); pending >= maxOutbox {
 		return errOutboxFull
 	}
 	id := s.nextID()

@@ -361,3 +361,34 @@ func TestStoreRejectedChangeCannotAlterCommittedRestarts(t *testing.T) {
 		t.Fatalf("rejected transition altered committed restarts: %v %v", s.Restarts, err)
 	}
 }
+
+// Real mail parked while send_mail is off and previews are each capped at
+// maxOutbox, so a state holding both must still load.
+func TestStoreLoadsParkedMailAndPreviews(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		mails int
+		ok    bool
+	}{{2 * maxOutbox, true}, {2*maxOutbox + 1, false}} {
+		cfg, store := testStore(t)
+		if err := store.Update(func(s *State) error {
+			for i := range tc.mails {
+				s.Outbox = append(s.Outbox, Mail{ID: uint64(i) + 1, Preview: i%2 == 0})
+			}
+			s.NextID = 2*maxOutbox + 1
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		reopened, err := OpenStore(&cfg)
+		if err == nil {
+			_ = reopened.Close()
+		}
+		if (err == nil) != tc.ok {
+			t.Fatalf("outbox of %d mails: load error %v, want ok=%v", tc.mails, err, tc.ok)
+		}
+	}
+}

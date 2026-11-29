@@ -88,7 +88,7 @@ func (s *Store) load() (State, error) {
 		return State{}, fmt.Errorf("watchdog state: %w", err)
 	}
 	var state State
-	if err := json.Unmarshal(data, &state); err != nil || state.Version != 1 || len(state.Outbox) > maxOutbox || len(state.DeadLetters) > maxDeadLetters {
+	if err := json.Unmarshal(data, &state); err != nil || state.Version != 1 || len(state.Outbox) > 2*maxOutbox || len(state.DeadLetters) > maxDeadLetters {
 		return State{}, fmt.Errorf("watchdog state is corrupt or unsupported; refusing to discard it")
 	}
 	return state, nil
