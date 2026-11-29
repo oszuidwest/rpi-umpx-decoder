@@ -92,7 +92,7 @@ func (s *Store) load() (State, error) {
 	var state State
 	err = jsonv2.Unmarshal(data, &state, jsonv2.RejectUnknownMembers(true))
 	if err != nil {
-		// Decoder errors can quote local log messages kept in the state.
+		// Decoder errors can quote queued mail bodies, which hold site details.
 		err = errors.New("not one JSON object without duplicate or unknown fields")
 	} else {
 		err = state.validate()
