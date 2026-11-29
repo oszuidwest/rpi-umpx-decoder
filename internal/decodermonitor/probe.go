@@ -36,6 +36,9 @@ type Record struct {
 	Key     string
 	TimeUS  int64
 	Message string
+	// Incomplete marks a null MESSAGE: journalctl prints null for a field
+	// over 4096 bytes, so the text cannot be checked for impact.
+	Incomplete bool
 }
 
 // PCM is a read-only kernel snapshot, not a measurement of audible programme level.
@@ -86,6 +89,9 @@ func (p *Probe) unknownReason() string {
 		return "journal reader has not caught up"
 	}
 	for _, record := range p.Records {
+		if record.Incomplete {
+			return "journal message too long to read"
+		}
 		if strings.Contains(strings.ToLower(record.Message), "suppressed") {
 			return "journal reported suppressed messages"
 		}
@@ -259,7 +265,8 @@ func (p *LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journa
 	defer cancel()
 	// Only MESSAGE plus the identity fields journalctl always adds: a large field,
 	// such as a coredump entry about the unit, must not exceed the line limit.
-	args := []string{"--unit=micrompx.service", "--no-pager", "--quiet", "--all", "--output=json", "--output-fields=MESSAGE", "--no-tail"}
+	// Without --all, a field over 4096 bytes is printed as null.
+	args := []string{"--unit=micrompx.service", "--no-pager", "--quiet", "--output=json", "--output-fields=MESSAGE", "--no-tail"}
 	if bookmark.Cursor != "" {
 		if len(bookmark.Cursor) > 4096 || strings.ContainsRune(bookmark.Cursor, 0) {
 			return journalRead{}, fmt.Errorf("invalid saved journal cursor")
@@ -343,7 +350,8 @@ func decodeRecord(line []byte) (Record, error) {
 		return Record{}, fmt.Errorf("invalid journal JSON")
 	}
 	text := func(key string) string { value, _ := fields[key].(string); return value }
-	record := Record{Cursor: text("__CURSOR"), Message: journalText(fields["MESSAGE"])}
+	message, hasMessage := fields["MESSAGE"]
+	record := Record{Cursor: text("__CURSOR"), Message: journalText(message), Incomplete: hasMessage && message == nil}
 	var err error
 	record.TimeUS, err = strconv.ParseInt(text("__REALTIME_TIMESTAMP"), 10, 64)
 	if err != nil || record.TimeUS <= 0 || record.Cursor == "" || text("_BOOT_ID") == "" {

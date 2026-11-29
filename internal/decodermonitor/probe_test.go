@@ -109,6 +109,36 @@ func TestJournalNonTextualAndLargeMessagesAdvance(t *testing.T) {
 	}
 }
 
+func TestJournalNullMessageMarksPollIncomplete(t *testing.T) {
+	t.Parallel()
+	input := journalLine(t, "before", "Buffer filling", "1792397600000000") +
+		`{"__CURSOR":"too-long","_BOOT_ID":"a-boot","__REALTIME_TIMESTAMP":"1792397601000000","MESSAGE":null}` + "\n" +
+		journalLine(t, "after", "warning: Buffer empty", "1792397602000000")
+	result, err := parseJournal(strings.NewReader(input), Bookmark{})
+	if err != nil || !result.CaughtUp || len(result.Records) != 3 || result.Bookmark.Cursor != "after" {
+		t.Fatalf("null MESSAGE wedged the cursor: %+v %v", result, err)
+	}
+	if result.Records[0].Incomplete || !result.Records[1].Incomplete || result.Records[1].Message != "" || result.Records[2].Incomplete ||
+		!strings.Contains(result.Records[2].Message, "Buffer empty") {
+		t.Fatalf("null MESSAGE not marked incomplete: %+v", result.Records)
+	}
+	e, s := testEngine()
+	at := time.Now()
+	advance(t, &e, &s, healthyProbe(at, 0), at)
+	at = at.Add(10 * time.Second)
+	p := healthyProbe(at, 1920000)
+	p.journalRead = result
+	advance(t, &e, &s, p, at)
+	if p.Reason != "journal message too long to read" || s.observing() || s.Bookmark.Cursor != "after" || s.Incident.Records != 1 {
+		t.Fatalf("incomplete poll counted as current: reason=%q state=%+v", p.Reason, s)
+	}
+	at = at.Add(10 * time.Second)
+	advance(t, &e, &s, healthyProbe(at, 2*1920000), at)
+	if !s.observing() {
+		t.Fatal("an earlier incomplete poll blocked the next complete one")
+	}
+}
+
 func TestReadPCMUsesProcStatusWithoutOpeningAudio(t *testing.T) {
 	t.Parallel()
 	dir := testProcRoot(t)

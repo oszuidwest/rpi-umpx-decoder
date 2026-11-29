@@ -159,6 +159,9 @@ esac
 		if !slices.Contains(args, "--output-fields=MESSAGE") {
 			t.Fatalf("read %d omitted MESSAGE output restriction: %q", i, args)
 		}
+		if slices.Contains(args, "--all") {
+			t.Fatalf("read %d asked for unbounded fields: %q", i, args)
+		}
 		if i == 0 {
 			if !slices.Contains(args, "--cursor=saved") {
 				t.Fatalf("saved cursor not passed verbatim: %q", args)
