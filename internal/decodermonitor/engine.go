@@ -82,8 +82,7 @@ type State struct {
 	NextID          uint64      `json:"next_id"`
 	Outbox          []Mail      `json:"outbox"`
 
-	DeadLetters          []DeadLetter `json:"dead_letters,omitempty"`
-	MailCredentialFailed bool         `json:"mail_credential_failed,omitempty"`
+	DeadLetters []DeadLetter `json:"dead_letters,omitempty"`
 }
 
 // Engine contains no I/O.
@@ -120,16 +119,6 @@ func (e *Engine) unknown(s *State, now time.Time, reason string) error {
 		s.UnknownNoticed = true
 	}
 	return nil
-}
-
-// MailCheck queues one real notification after a start while a credential
-// failure is latched: only a mail accepted by Graph clears the latch and
-// restores the heartbeat. Any queued real mail serves the same purpose.
-func (e *Engine) MailCheck(s *State, now time.Time) error {
-	if !e.Config.SendMail || !s.MailCredentialFailed || slices.ContainsFunc(s.Outbox, func(m Mail) bool { return !m.Preview }) {
-		return nil
-	}
-	return e.enqueue(s, now, "[MAIL CHECK] Watchdog mail delivery check", "An earlier notification was rejected by Microsoft Graph (HTTP 401/403) and moved to dead_letters in state.json. The heartbeat stays withheld until a notification is accepted. This message checks delivery after a watchdog start; it does not report a decoder incident.", 0)
 }
 
 // Failed records uncertainty without clearing an existing decoder incident.

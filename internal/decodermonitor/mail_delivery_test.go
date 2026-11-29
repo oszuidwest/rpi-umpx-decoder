@@ -10,70 +10,129 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"testing/synctest"
 	"time"
 )
 
-func TestPermanentMailRejectionDeadLettersAndRestart(t *testing.T) {
-	for _, endpoint := range []string{"token", "sendMail"} {
-		for _, status := range []int{400, 401, 403, 404} {
-			t.Run(fmt.Sprintf("%s/%d", endpoint, status), func(t *testing.T) {
-				t.Parallel()
-				cfg, store := testStore(t)
-				cfg.SendMail = true
-				at := time.Now()
-				mail := Mail{ID: 1, Subject: "rejected", Body: "incident details", IncidentID: 7, Created: at}
-				if err := store.Update(func(s *State) error {
-					s.Outbox = []Mail{mail, {ID: 2, Subject: "next", Created: at}}
-					return nil
-				}); err != nil {
-					t.Fatal(err)
-				}
-				config := testEmail()
-				client := newGraphSender(&config)
-				reject := true
-				accepted := 0
-				client.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-					if r.URL.String() == client.tokenURL {
-						if reject && endpoint == "token" {
-							return mailResponse(status, "sensitive upstream diagnostic"), nil
-						}
-						return mailResponse(200, `{"access_token":"fixture-token","token_type":"Bearer","expires_in":3600}`), nil
-					}
-					if reject {
-						return mailResponse(status, "sensitive upstream diagnostic"), nil
-					}
-					var payload struct {
-						Message graphMessage `json:"message"`
-					}
-					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
-						t.Fatal(err)
-					}
-					if payload.Message.Subject != "next" {
-						t.Fatalf("unexpected next mail: %q", payload.Message.Subject)
-					}
-					accepted++
-					return mailResponse(http.StatusAccepted, ""), nil
-				})
-				runner := Runner{Config: cfg, Store: store, Sender: client}
-				at = rejectUntilDeadLetter(t, &runner, at)
-				restartMailRunner(t, &runner)
-				checkDeadLetter(t, &runner, &mail, status, at)
-				reject = false
-				if err := runner.deliver(t.Context(), at); err != nil {
-					t.Fatal(err)
-				}
-				if !runner.ready(at) || accepted != 1 {
-					t.Fatal("next mail acceptance did not restore heartbeat")
-				}
-				restartMailRunner(t, &runner)
-				store = runner.Store
-				s, err := store.Snapshot()
-				if err != nil || len(s.Outbox) != 0 || len(s.DeadLetters) != 1 || s.MailCredentialFailed {
-					t.Fatalf("acceptance not durable: %+v %v", s, err)
-				}
-			})
+// rejectingSender returns a real Graph sender whose token or sendMail request
+// answers status while *reject is set. Accepted mail must carry wantSubject;
+// *accepted counts it.
+func rejectingSender(t *testing.T, endpoint string, status int, reject *bool, accepted *int, wantSubject ...string) *graphSender {
+	t.Helper()
+	config := testEmail()
+	client := newGraphSender(&config)
+	client.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.String() == client.tokenURL {
+			if *reject && endpoint == "token" {
+				return mailResponse(status, "sensitive upstream diagnostic"), nil
+			}
+			return mailResponse(200, `{"access_token":"fixture-token","token_type":"Bearer","expires_in":3600}`), nil
 		}
+		if *reject {
+			return mailResponse(status, "sensitive upstream diagnostic"), nil
+		}
+		var payload struct {
+			Message graphMessage `json:"message"`
+		}
+		if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+			t.Fatal(err)
+		}
+		if *accepted >= len(wantSubject) || payload.Message.Subject != wantSubject[*accepted] {
+			t.Fatalf("unexpected accepted mail: %q", payload.Message.Subject)
+		}
+		*accepted++
+		return mailResponse(http.StatusAccepted, ""), nil
+	})
+	return client
+}
+
+func TestMessageRejectionDeadLettersAndRestart(t *testing.T) {
+	for _, status := range []int{400, 404} {
+		t.Run(fmt.Sprintf("sendMail/%d", status), func(t *testing.T) {
+			t.Parallel()
+			cfg, store := testStore(t)
+			cfg.SendMail = true
+			at := time.Now()
+			mail := Mail{ID: 1, Subject: "rejected", Body: "incident details", IncidentID: 7, Created: at}
+			if err := store.Update(func(s *State) error {
+				s.Outbox = []Mail{mail, {ID: 2, Subject: "next", Created: at}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			reject, accepted := true, 0
+			runner := Runner{Config: cfg, Store: store, Sender: rejectingSender(t, "sendMail", status, &reject, &accepted, "next")}
+			at = rejectUntilDeadLetter(t, &runner, at)
+			restartMailRunner(t, &runner)
+			checkDeadLetter(t, &runner, &mail, status, at)
+			reject = false
+			if err := runner.deliver(t.Context(), at); err != nil {
+				t.Fatal(err)
+			}
+			if !runner.ready(at) || accepted != 1 {
+				t.Fatal("next mail was not accepted after the dead letter")
+			}
+			restartMailRunner(t, &runner)
+			s, err := runner.Store.Snapshot()
+			if err != nil || len(s.Outbox) != 0 || len(s.DeadLetters) != 1 {
+				t.Fatalf("acceptance not durable: %+v %v", s, err)
+			}
+		})
+	}
+}
+
+// A sender-wide rejection would reject every later mail too: the mail stays at
+// the head of the queue and the stuck queue withholds the heartbeat.
+func TestSenderWideMailRejectionRetriesAtHead(t *testing.T) {
+	for _, tc := range []struct {
+		endpoint string
+		status   int
+	}{
+		{"token", 400}, {"token", 401}, {"token", 403}, {"token", 404},
+		{"sendMail", 401}, {"sendMail", 403},
+	} {
+		t.Run(fmt.Sprintf("%s/%d", tc.endpoint, tc.status), func(t *testing.T) {
+			t.Parallel()
+			cfg, store := testStore(t)
+			cfg.SendMail = true
+			at := time.Now()
+			created := at
+			if err := store.Update(func(s *State) error {
+				s.Outbox = []Mail{{ID: 1, Subject: "first", Created: at}, {ID: 2, Subject: "next", Created: at}}
+				return nil
+			}); err != nil {
+				t.Fatal(err)
+			}
+			reject, accepted := true, 0
+			r := Runner{Config: cfg, Store: store, Sender: rejectingSender(t, tc.endpoint, tc.status, &reject, &accepted, "[DELAYED] first", "[DELAYED] next")}
+			for attempt := 1; attempt <= 2*maxMailAttempts; attempt++ {
+				if err := r.deliver(t.Context(), at); err != nil {
+					t.Fatal(err)
+				}
+				s, err := r.Store.Snapshot()
+				if err != nil || len(s.Outbox) != 2 || s.Outbox[0].ID != 1 || s.Outbox[0].Attempts != attempt || len(s.DeadLetters) != 0 {
+					t.Fatalf("mail dead-lettered or reordered on attempt %d: %+v %v", attempt, s, err)
+				}
+				at = s.Outbox[0].NextAttempt
+				if attempt == maxMailAttempts {
+					restartMailRunner(t, &r)
+				}
+			}
+			if err := r.Store.Update(func(s *State) error { s.LastObserved = at; return nil }); err != nil {
+				t.Fatal(err)
+			}
+			if at.Sub(created) < 5*time.Minute || r.ready(at) {
+				t.Fatalf("stuck queue did not withhold the heartbeat (queued for %v)", at.Sub(created))
+			}
+			reject = false
+			for range 2 {
+				if err := r.deliver(t.Context(), at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if s, err := r.Store.Snapshot(); err != nil || len(s.Outbox) != 0 || accepted != 2 || !r.ready(at) {
+				t.Fatalf("queue did not drain after the fix: %+v %v", s, err)
+			}
+		})
 	}
 }
 
@@ -95,7 +154,7 @@ func rejectUntilDeadLetter(t *testing.T, r *Runner, at time.Time) time.Time {
 			t.Fatal(err)
 		}
 		if attempt < maxMailAttempts {
-			if len(s.Outbox) != 2 || s.Outbox[0].Attempts != attempt || len(s.DeadLetters) != 0 || s.MailCredentialFailed {
+			if len(s.Outbox) != 2 || s.Outbox[0].Attempts != attempt || len(s.DeadLetters) != 0 {
 				t.Fatalf("premature dead letter on attempt %d: %+v", attempt, s)
 			}
 			at = s.Outbox[0].NextAttempt
@@ -118,16 +177,12 @@ func checkDeadLetter(t *testing.T, r *Runner, mail *Mail, status int, at time.Ti
 		d.Attempts != maxMailAttempts || d.Status != status || !d.Created.Equal(mail.Created) || !d.Failed.Equal(at) {
 		t.Fatalf("incomplete dead letter: %+v", d)
 	}
-	withheld := status == 401 || status == 403
-	if s.MailCredentialFailed != withheld {
-		t.Fatalf("credential failure = %v, want %v", s.MailCredentialFailed, withheld)
-	}
 	// A restart requires fresh observations before any heartbeat.
 	if err := r.Store.Update(func(s *State) error { s.LastObserved = at; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if r.ready(at) == withheld {
-		t.Fatalf("ready = %v after HTTP %d dead letter", r.ready(at), status)
+	if !r.ready(at) {
+		t.Fatalf("heartbeat withheld after HTTP %d dead letter", status)
 	}
 }
 
@@ -162,7 +217,7 @@ func TestTransientMailFailuresNeverDeadLetter(t *testing.T) {
 				}
 				s, err := store.Snapshot()
 				if err != nil || len(s.Outbox) != 2 || s.Outbox[0].ID != 1 || s.Outbox[0].Attempts != attempt ||
-					len(s.DeadLetters) != 0 || s.MailCredentialFailed || sender.calls != attempt {
+					len(s.DeadLetters) != 0 || sender.calls != attempt {
 					t.Fatalf("transient failure discarded mail on attempt %d: %+v %v", attempt, s, err)
 				}
 				at = s.Outbox[0].NextAttempt
@@ -191,51 +246,13 @@ func TestMailDeadLetterUsesLatestFailure(t *testing.T) {
 	if err != nil || len(s.Outbox) != 1 || s.Outbox[0].Attempts != 5 || len(s.DeadLetters) != 0 {
 		t.Fatalf("latest transient failure dead-lettered: %+v %v", s, err)
 	}
-	sender.err = fmt.Errorf("token: %w", &deliveryError{status: 404})
+	sender.err = fmt.Errorf("send: %w", &deliveryError{status: 404})
 	if err := r.deliver(t.Context(), s.Outbox[0].NextAttempt); err != nil {
 		t.Fatal(err)
 	}
 	s, err = store.Snapshot()
-	if err != nil || len(s.Outbox) != 0 || len(s.DeadLetters) != 1 || s.DeadLetters[0].Attempts != 6 || s.MailCredentialFailed {
+	if err != nil || len(s.Outbox) != 0 || len(s.DeadLetters) != 1 || s.DeadLetters[0].Attempts != 6 {
 		t.Fatalf("latest permanent failure after threshold not dead-lettered: %+v %v", s, err)
-	}
-}
-
-func TestPreviewAndFailedSendKeepCredentialFailure(t *testing.T) {
-	t.Parallel()
-	cfg, store := testStore(t)
-	at := time.Now()
-	if err := store.Update(func(s *State) error {
-		s.LastObserved, s.MailCredentialFailed = at, true
-		s.Outbox = []Mail{{ID: 1, Preview: true, Created: at}, {ID: 2, Created: at}}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
-	sender := &fakeSender{err: &deliveryError{status: 404}}
-	r := Runner{Config: cfg, Store: store, Sender: sender}
-	if err := r.deliver(t.Context(), at); err != nil {
-		t.Fatal(err)
-	}
-	if r.ready(at) || sender.calls != 0 {
-		t.Fatal("preview cleared the credential failure or sent real mail")
-	}
-	r.Config.SendMail = true
-	for range maxMailAttempts {
-		if err := r.deliver(t.Context(), at); err != nil {
-			t.Fatal(err)
-		}
-		s, err := store.Snapshot()
-		if err != nil || !s.MailCredentialFailed || r.ready(at) {
-			t.Fatalf("failed send cleared credential failure: %+v %v", s, err)
-		}
-		if len(s.Outbox) > 0 {
-			at = s.Outbox[0].NextAttempt
-		}
-	}
-	s, err := store.Snapshot()
-	if err != nil || len(s.Outbox) != 0 || len(s.DeadLetters) != 1 || !s.MailCredentialFailed {
-		t.Fatalf("404 dead letter cleared an earlier credential failure: %+v %v", s, err)
 	}
 }
 
@@ -301,7 +318,7 @@ func TestDeadLetterLogRequiresCommit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(path, "keep"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := Runner{Config: cfg, Store: store, Sender: &fakeSender{err: &deliveryError{status: 403}}}
+	r := Runner{Config: cfg, Store: store, Sender: &fakeSender{err: &deliveryError{status: 404}}}
 	if err := r.deliver(t.Context(), at); err == nil {
 		t.Fatal("failed dead-letter commit was acknowledged")
 	}
@@ -309,7 +326,7 @@ func TestDeadLetterLogRequiresCommit(t *testing.T) {
 		t.Fatal("uncommitted dead letter was logged")
 	}
 	s, err := store.Snapshot()
-	if err != nil || len(s.Outbox) != 1 || s.Outbox[0].Attempts != 4 || len(s.DeadLetters) != 0 || s.MailCredentialFailed {
+	if err != nil || len(s.Outbox) != 1 || s.Outbox[0].Attempts != 4 || len(s.DeadLetters) != 0 {
 		t.Fatalf("failed dead-letter commit lost mail: %+v %v", s, err)
 	}
 	if err := os.RemoveAll(path); err != nil {
@@ -318,7 +335,7 @@ func TestDeadLetterLogRequiresCommit(t *testing.T) {
 	if err := r.deliver(t.Context(), at); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(logs.String(), `level=ERROR msg="watchdog M365 mail dead-lettered" notification_id=7 subject=rejected status=403 attempts=5`) {
+	if !strings.Contains(logs.String(), `level=ERROR msg="watchdog M365 mail dead-lettered" notification_id=7 subject=rejected status=404 attempts=5`) {
 		t.Fatalf("missing dead-letter error log: %s", logs.String())
 	}
 }
@@ -342,93 +359,22 @@ func TestStoreRejectsOversizedDeadLetters(t *testing.T) {
 	}
 }
 
-func TestMailCheckIsQueuedOnceWhileCredentialFailureIsLatched(t *testing.T) {
+// State written before the credential latch was removed still loads, and the
+// old flag no longer withholds the heartbeat.
+func TestStoreLoadsStateWithRemovedCredentialFlag(t *testing.T) {
 	t.Parallel()
-	e, _ := testEngine()
-	at := time.Now()
-	for _, tc := range []struct {
-		name     string
-		state    State
-		sendMail bool
-		want     int
-	}{
-		{"latched", State{Version: 1, MailCredentialFailed: true}, true, 1},
-		{"not_latched", State{Version: 1}, true, 0},
-		{"mail_disabled", State{Version: 1, MailCredentialFailed: true}, false, 0},
-		{"real_mail_queued", State{Version: 1, MailCredentialFailed: true, Outbox: []Mail{{ID: 7}}}, true, 1},
-		{"only_preview_queued", State{Version: 1, MailCredentialFailed: true, Outbox: []Mail{{ID: 7, Preview: true}}}, true, 2},
-	} {
-		e.Config.SendMail = tc.sendMail
-		s := tc.state
-		for range 2 {
-			if err := e.MailCheck(&s, at); err != nil {
-				t.Fatal(err)
-			}
-		}
-		if len(s.Outbox) != tc.want {
-			t.Errorf("%s: outbox=%d, want %d", tc.name, len(s.Outbox), tc.want)
-		}
-		if tc.want > len(tc.state.Outbox) && (!strings.HasPrefix(s.Outbox[len(s.Outbox)-1].Subject, "[MAIL CHECK]") || s.Outbox[len(s.Outbox)-1].Preview) {
-			t.Errorf("%s: no real mail check queued: %+v", tc.name, s.Outbox)
-		}
+	cfg, store := testStore(t)
+	data := []byte(`{"version":1,"recent":[],"incident":{},"unknown_noticed":false,"next_id":3,"outbox":[],"mail_credential_failed":true}`)
+	if err := os.WriteFile(filepath.Join(cfg.StateDir, "state.json"), data, 0o600); err != nil {
+		t.Fatal(err)
 	}
-}
-
-func TestRunQueuesMailCheckSoTheLatchCanClear(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg, store := testStore(t)
-		cfg.SendMail = true
-		if err := store.Update(func(s *State) error { s.MailCredentialFailed = true; return nil }); err != nil {
-			t.Fatal(err)
-		}
-		sender := &fakeSender{}
-		entered := make(chan struct{})
-		r := Runner{Config: cfg, Store: store, Probe: canceledProbe{entered}, Sender: sender}
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- r.Run(ctx) }()
-		<-entered
-		time.Sleep(time.Second)
-		synctest.Wait()
-		cancel()
-		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
-			t.Fatal(err)
-		}
-		s, err := store.Snapshot()
-		if err != nil || sender.calls != 1 || !strings.HasPrefix(sender.subject, "[MAIL CHECK]") || s.MailCredentialFailed {
-			t.Fatalf("mail check not sent or latch not cleared: calls=%d subject=%q state=%+v %v", sender.calls, sender.subject, s, err)
-		}
-	})
-}
-
-func TestMailCheckWaitsForAFullOutboxToDrain(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg, store := testStore(t)
-		cfg.SendMail = true
-		if err := store.Update(func(s *State) error {
-			s.MailCredentialFailed = true
-			fillOutbox(s, &Mail{Preview: true, Created: time.Now()})
-			s.NextID = maxOutbox
-			return nil
-		}); err != nil {
-			t.Fatal(err)
-		}
-		sender := &fakeSender{}
-		r := Runner{Config: cfg, Store: store, Probe: &readinessProbe{}, Sender: sender}
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- r.Run(ctx) }()
-		// Previews drain one per mail tick; the check is queued afterwards.
-		time.Sleep(time.Duration(maxOutbox+10) * 2 * time.Second)
-		synctest.Wait()
-		cancel()
-		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
-			t.Fatalf("a full outbox stopped the watchdog at start: %v", err)
-		}
-		s, err := store.Snapshot()
-		// Queued behind the previews, the check can be labelled [DELAYED].
-		if err != nil || sender.calls != 1 || !strings.Contains(sender.subject, "[MAIL CHECK]") || s.MailCredentialFailed {
-			t.Fatalf("mail check not retried after the outbox drained: calls=%d subject=%q latched=%v %v", sender.calls, sender.subject, s.MailCredentialFailed, err)
-		}
-	})
+	store = reopenStore(t, &cfg, store)
+	at := time.Now()
+	if err := store.Update(func(s *State) error { s.LastObserved = at; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	r := Runner{Config: cfg, Store: store}
+	if s, err := store.Snapshot(); err != nil || s.NextID != 3 || !r.ready(at) {
+		t.Fatalf("old state not usable: %+v %v", s, err)
+	}
 }

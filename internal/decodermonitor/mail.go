@@ -164,7 +164,7 @@ func (c *graphSender) SendMail(ctx context.Context, subject, body string) error 
 	}
 	drainClose(resp)
 	if resp.StatusCode != http.StatusAccepted {
-		return rejected(resp, time.Now())
+		return rejected(resp, false, time.Now())
 	}
 	return nil
 }
@@ -185,7 +185,7 @@ func (c *graphSender) token(ctx context.Context) (string, error) {
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
-		return "", rejected(resp, time.Now())
+		return "", rejected(resp, true, time.Now())
 	}
 	data, err := readAtMost(resp.Body, 64<<10)
 	if err != nil {
@@ -217,6 +217,7 @@ func (c *graphSender) do(req *http.Request) (*http.Response, error) {
 
 type deliveryError struct {
 	status     int
+	token      bool // the token request was rejected, not sendMail
 	retryAfter time.Time
 }
 
@@ -224,9 +225,16 @@ func (e *deliveryError) Error() string {
 	return fmt.Sprintf("M365 request rejected (HTTP %d)", e.status)
 }
 
+// messageRejected reports whether Graph refused this message itself. Only such
+// mail is dead-lettered. A token rejection and a sendMail 401 or 403 affect
+// every message, so the mail keeps retrying at the head of the queue.
+func (e *deliveryError) messageRejected() bool {
+	return !e.token && (e.status == http.StatusBadRequest || e.status == http.StatusNotFound)
+}
+
 // rejected keeps a Retry-After deadline, bounded to 24 hours.
-func rejected(resp *http.Response, now time.Time) error {
-	result := &deliveryError{status: resp.StatusCode}
+func rejected(resp *http.Response, token bool, now time.Time) error {
+	result := &deliveryError{status: resp.StatusCode, token: token}
 	value := resp.Header.Get("Retry-After")
 	var delay time.Duration
 	if secs, err := strconv.ParseInt(value, 10, 64); err == nil && secs > 0 {
