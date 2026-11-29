@@ -14,6 +14,26 @@ func healthyProbe(at time.Time, frame uint64) *Probe {
 		PCM: PCM{State: "RUNNING", Owner: 100, Trigger: "stream-a", Hardware: frame, Applied: frame + 4096}}
 }
 
+// testEngine returns an engine with the default config for site "Test",
+// changed by tweaks, and an empty state.
+func testEngine(tweaks ...func(*Config)) (Engine, State) {
+	cfg := DefaultConfig()
+	cfg.Site = "Test"
+	for _, tweak := range tweaks {
+		tweak(&cfg)
+	}
+	return Engine{cfg}, State{Version: 1}
+}
+
+// fillOutbox appends maxOutbox copies of mail with IDs 1 to maxOutbox.
+func fillOutbox(s *State, mail *Mail) {
+	for i := range maxOutbox {
+		m := *mail
+		m.ID = uint64(i) + 1
+		s.Outbox = append(s.Outbox, m)
+	}
+}
+
 func impactRecord(at time.Time) Record {
 	return Record{TimeUS: at.UnixMicro(), Message: "warning: Buffer empty: had to jump", Cursor: at.String(), Key: at.String()}
 }
@@ -27,9 +47,7 @@ func advance(t *testing.T, e *Engine, state *State, p *Probe, at time.Time) {
 
 func TestEngineImpactEscalationAndNoFalseRecovery(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	cfg.Site = "Test site"
-	e, s := Engine{cfg}, State{Version: 1}
+	e, s := testEngine()
 	at := time.Date(2026, 10, 19, 8, 0, 0, 0, time.UTC)
 	advance(t, &e, &s, healthyProbe(at, 0), at)
 	for i := 1; i <= 3; i++ {
@@ -93,9 +111,8 @@ func TestEngineKernelWatchdogWithoutJournalOrHTTP(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := DefaultConfig()
-			cfg.Site = "Test"
-			e, s := Engine{cfg}, State{Version: 1}
+			e, s := testEngine()
+			cfg := e.Config
 			at := time.Now()
 			advance(t, &e, &s, healthyProbe(at, 0), at)
 			for i := 1; i <= cfg.StalledChecks; i++ {
@@ -122,9 +139,7 @@ func TestEngineKernelWatchdogWithoutJournalOrHTTP(t *testing.T) {
 
 func TestEngineIgnoresFECAndZeroSilence(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	cfg.Site = "Test"
-	e, s := Engine{cfg}, State{Version: 1}
+	e, s := testEngine()
 	at := time.Now()
 	advance(t, &e, &s, healthyProbe(at, 0), at)
 	for i := 1; i < 120; i++ {
@@ -140,9 +155,7 @@ func TestEngineIgnoresFECAndZeroSilence(t *testing.T) {
 
 func TestEnginePlaybackReopenAndCounterWrap(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	cfg.Site = "Test"
-	e, s := Engine{cfg}, State{Version: 1}
+	e, s := testEngine()
 	at := time.Now()
 	advance(t, &e, &s, healthyProbe(at, ^uint64(0)-10000), at)
 	at = at.Add(10 * time.Second)
@@ -161,9 +174,7 @@ func TestEnginePlaybackReopenAndCounterWrap(t *testing.T) {
 
 func TestEngineUnknownGapAndDelayedBackfill(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	cfg.Site = "Test"
-	e, s := Engine{cfg}, State{Version: 1}
+	e, s := testEngine()
 	at := time.Now()
 	p := healthyProbe(at, 0)
 	p.Gap, p.CaughtUp = true, false
@@ -181,12 +192,8 @@ func TestEngineUnknownGapAndDelayedBackfill(t *testing.T) {
 
 func TestEngineOutboxBackpressureDoesNotDropMail(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	cfg.Site = "Test"
-	e, s := Engine{cfg}, State{Version: 1}
-	for i := range maxOutbox {
-		s.Outbox = append(s.Outbox, Mail{ID: uint64(i) + 1})
-	}
+	e, s := testEngine()
+	fillOutbox(&s, &Mail{})
 	at := time.Now()
 	p := healthyProbe(at, 0)
 	p.Active = "inactive"
@@ -219,9 +226,7 @@ func TestEngineFaultsAndMissingTelemetry(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := DefaultConfig()
-			cfg.Site = "Test"
-			e, s := Engine{cfg}, State{Version: 1}
+			e, s := testEngine()
 			at := time.Now()
 			p := healthyProbe(at, 0)
 			tc.change(p)
@@ -286,9 +291,7 @@ func TestEngineExplicitFaultsRequireContinuousPolls(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := DefaultConfig()
-			cfg.Site = "Test"
-			e, s := Engine{cfg}, State{Version: 1}
+			e, s := testEngine()
 			at := time.Now()
 			p := healthyProbe(at, 0)
 			p.Active = "inactive"
@@ -311,9 +314,7 @@ func TestEngineExplicitFaultsRequireContinuousPolls(t *testing.T) {
 
 func TestEngineExplicitFaultDebouncesEscalationAndBlocksRecovery(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	cfg.Site = "Test"
-	e, s := Engine{cfg}, State{Version: 1}
+	e, s := testEngine()
 	at := time.Now()
 	advance(t, &e, &s, healthyProbe(at, 0), at)
 	at = at.Add(10 * time.Second)
@@ -352,9 +353,7 @@ func subjects(s *State) []string {
 
 func TestEngineRetrospectiveIncidentAnnouncesLiveRecurrenceAndEscalation(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	cfg.Site = "Test"
-	e, s := Engine{cfg}, State{Version: 1}
+	e, s := testEngine()
 	at := time.Now()
 	p := healthyProbe(at, 0)
 	p.Records = []Record{impactRecord(at.Add(-time.Hour))}
@@ -385,9 +384,7 @@ func TestEngineRetrospectiveIncidentAnnouncesLiveRecurrenceAndEscalation(t *test
 
 func TestEngineLiveRecordsWithLongPollAreNotRetrospective(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	cfg.Site, cfg.PollSeconds = "Test", 60
-	e, s := Engine{cfg}, State{Version: 1}
+	e, s := testEngine(func(c *Config) { c.PollSeconds = 60 })
 	at := time.Now()
 	p := healthyProbe(at, 0)
 	p.Records = []Record{impactRecord(at.Add(-50 * time.Second))}
@@ -410,9 +407,7 @@ func TestEngineUncertainInputsBlockHealth(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := DefaultConfig()
-			cfg.Site = "Test"
-			e, s := Engine{cfg}, State{Version: 1}
+			e, s := testEngine()
 			at := time.Now()
 			advance(t, &e, &s, healthyProbe(at, 0), at)
 			at = at.Add(10 * time.Second)
@@ -433,9 +428,7 @@ func TestEngineUncertainInputsBlockHealth(t *testing.T) {
 
 func TestEngineRemindersAreDeduplicated(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	cfg.Site = "Test"
-	e, s := Engine{cfg}, State{Version: 1}
+	e, s := testEngine()
 	at := time.Now()
 	p := healthyProbe(at, 0)
 	p.Active = "inactive"
@@ -518,9 +511,8 @@ func TestEngineUnknownReasonInMail(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := DefaultConfig()
-			cfg.Site = "Test"
-			e, s := Engine{cfg}, State{Version: 1}
+			e, s := testEngine()
+			cfg := e.Config
 			at := time.Now()
 			advance(t, &e, &s, healthyProbe(at, 0), at)
 			at = at.Add(10 * time.Second)
@@ -546,9 +538,7 @@ func TestEngineReasonNamesFaultAwaitingConfirmation(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := DefaultConfig()
-			cfg.Site = "Test"
-			e, s := Engine{cfg}, State{Version: 1}
+			e, s := testEngine()
 			at := time.Now()
 			p := healthyProbe(at, 0)
 			tc.change(p)

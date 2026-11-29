@@ -51,9 +51,7 @@ func TestIncidentEvidenceReplay(t *testing.T) {
 			if err := scanner.Err(); err != nil {
 				t.Fatal(err)
 			}
-			cfg := DefaultConfig()
-			cfg.Site = site
-			e, state := Engine{cfg}, State{Version: 1}
+			e, state := testEngine(func(c *Config) { c.Site = site })
 			zone := time.FixedZone("CEST", 2*3600)
 			start := time.Date(2026, 10, 19, 0, 0, 0, 0, zone)
 			end := start.Add(10*time.Hour + 45*time.Minute)

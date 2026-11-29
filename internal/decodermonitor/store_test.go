@@ -27,6 +27,20 @@ func testStore(t *testing.T) (Config, *Store) {
 	return cfg, s
 }
 
+// reopenStore closes s and opens the same state again, as a restart would.
+func reopenStore(t *testing.T, cfg *Config, s *Store) *Store {
+	t.Helper()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := OpenStore(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = reopened.Close() })
+	return reopened
+}
+
 func TestStoreAtomicStateAndRestart(t *testing.T) {
 	t.Parallel()
 	cfg, store := testStore(t)
@@ -53,15 +67,7 @@ func TestStoreAtomicStateAndRestart(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(cfg.StateDir, "evidence")); !os.IsNotExist(err) {
 		t.Fatalf("store created an evidence directory: %v", err)
 	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := OpenStore(&cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = reopened.Close() }()
-	s, err := reopened.Snapshot()
+	s, err := reopenStore(t, &cfg, store).Snapshot()
 	if err != nil || s.Bookmark.Cursor != "saved" || s.Incident.Severity != "critical" || len(s.Outbox) != 1 {
 		t.Fatalf("state lost on restart: %+v %v", s, err)
 	}
@@ -82,15 +88,7 @@ func TestStoreFailedTransitionDoesNotAdvanceCursor(t *testing.T) {
 	if err != nil || state.Bookmark.Cursor != "old" {
 		t.Fatalf("failed transition committed: %+v %v", state, err)
 	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := OpenStore(&cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = reopened.Close() })
-	if state, err := reopened.Snapshot(); err != nil || state.Bookmark.Cursor != "old" {
+	if state, err := reopenStore(t, &cfg, store).Snapshot(); err != nil || state.Bookmark.Cursor != "old" {
 		t.Fatalf("failed transition advanced the cursor on disk: %+v %v", state.Bookmark, err)
 	}
 }
@@ -181,15 +179,7 @@ func TestStoreSkipsUnchangedStateAndKeepsBaselineInMemory(t *testing.T) {
 	if err := store.Update(func(s *State) error { s.Bookmark.Cursor = "moved"; return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := OpenStore(&cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = reopened.Close() })
-	s, err = reopened.Snapshot()
+	s, err = reopenStore(t, &cfg, store).Snapshot()
 	if err != nil || s.Bookmark.Cursor != "moved" || !s.LastObserved.IsZero() || s.Stalled != 0 || s.LastPCM.Applied != 0 || !s.NotHealthySince.IsZero() {
 		t.Fatalf("restart did not start from a fresh baseline: %+v %v", s, err)
 	}
@@ -308,14 +298,7 @@ func TestIncidentFirstJournalCursorPersistsAndAppearsInNotice(t *testing.T) {
 					checkIncidentCursorNotice(t, &s, tc.cursor, tc.hint)
 				}
 			}
-			if err := store.Close(); err != nil {
-				t.Fatal(err)
-			}
-			reopened, err := OpenStore(&cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { _ = reopened.Close() })
+			reopened := reopenStore(t, &cfg, store)
 			s, err := reopened.Snapshot()
 			if err != nil || s.Incident.FirstJournalCursor != tc.cursor {
 				t.Fatalf("first journal impact cursor lost or overwritten: %+v %v", s.Incident, err)

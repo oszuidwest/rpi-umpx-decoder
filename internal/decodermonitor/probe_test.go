@@ -3,10 +3,12 @@ package decodermonitor
 import (
 	"encoding/json"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 	"unicode/utf8"
 )
@@ -132,7 +134,7 @@ func TestReadPCMUsesProcStatusWithoutOpeningAudio(t *testing.T) {
 }
 
 func TestReadPCMUnavailableReasons(t *testing.T) {
-	status := "state: RUNNING\nowner_pid: 321\ntrigger_time: 123.456\nhw_ptr: 1000\nappl_ptr: 2000\n"
+	status := testPCMStatus
 	for _, tc := range []struct {
 		name, status, process, want string
 	}{
@@ -152,26 +154,17 @@ func TestReadPCMUnavailableReasons(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			dir := t.TempDir()
+			files := fstest.MapFS{}
 			for name, content := range map[string]string{"asound/card/pcm0p/sub0/status": tc.status, "321/status": tc.process} {
-				if content == "" {
-					continue
-				}
-				path := filepath.Join(dir, name)
-				if content == "directory" {
-					if err := os.MkdirAll(path, 0o700); err != nil {
-						t.Fatal(err)
-					}
-					continue
-				}
-				if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-					t.Fatal(err)
-				}
-				if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-					t.Fatal(err)
+				switch content {
+				case "":
+				case "directory":
+					files[name] = &fstest.MapFile{Mode: fs.ModeDir | 0o700}
+				default:
+					files[name] = &fstest.MapFile{Data: []byte(content)}
 				}
 			}
-			root, err := os.OpenRoot(dir)
+			root, err := os.OpenRoot(fakeProcRoot(t, files))
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
 	"time"
 )
 
@@ -27,23 +28,26 @@ func fakeCommand(t *testing.T, body string) string {
 	return path
 }
 
-func testProcRoot(t *testing.T) string {
+// testPCMStatus is the kernel status of a running playback PCM owned by PID 321.
+const testPCMStatus = "state: RUNNING\nowner_pid: 321\ntrigger_time: 123.456\nhw_ptr: 1000\nappl_ptr: 2000\n"
+
+// fakeProcRoot copies files into a temporary directory that stands in for /proc.
+func fakeProcRoot(t *testing.T, files fstest.MapFS) string {
 	t.Helper()
 	dir := t.TempDir()
-	for name, content := range map[string]string{
-		"uptime":                             "123.45 67.89\n",
-		"asound/hifiberry/pcm0p/sub0/status": "state: RUNNING\nowner_pid: 321\ntrigger_time: 123.456\nhw_ptr: 1000\nappl_ptr: 2000\n",
-		"321/status":                         "Name: MicroMPX\nTgid: 100\n",
-	} {
-		path := filepath.Join(dir, name)
-		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.CopyFS(dir, files); err != nil {
+		t.Fatal(err)
 	}
 	return dir
+}
+
+func testProcRoot(t *testing.T) string {
+	t.Helper()
+	return fakeProcRoot(t, fstest.MapFS{
+		"uptime":                             {Data: []byte("123.45 67.89\n")},
+		"asound/hifiberry/pcm0p/sub0/status": {Data: []byte(testPCMStatus)},
+		"321/status":                         {Data: []byte("Name: MicroMPX\nTgid: 100\n")},
+	})
 }
 
 func testLocalProbe(t *testing.T, journal string) LocalProbe {

@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -58,7 +56,7 @@ func TestPermanentMailRejectionDeadLettersAndRestart(t *testing.T) {
 					return mailResponse(http.StatusAccepted, ""), nil
 				})
 				runner := Runner{Config: cfg, Store: store, Sender: client}
-				at = rejectMailFiveTimes(t, &runner, at)
+				at = rejectUntilDeadLetter(t, &runner, at)
 				restartMailRunner(t, &runner)
 				checkDeadLetter(t, &runner, &mail, status, at)
 				reject = false
@@ -81,20 +79,14 @@ func TestPermanentMailRejectionDeadLettersAndRestart(t *testing.T) {
 
 func restartMailRunner(t *testing.T, r *Runner) {
 	t.Helper()
-	if err := r.Store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	reopened, err := OpenStore(&r.Config)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = reopened.Close() })
-	r.Store = reopened
+	r.Store = reopenStore(t, &r.Config, r.Store)
 }
 
-func rejectMailFiveTimes(t *testing.T, r *Runner, at time.Time) time.Time {
+// rejectUntilDeadLetter lets the first queued mail fail maxMailAttempts times,
+// with a restart before the last attempt, and returns the time of that attempt.
+func rejectUntilDeadLetter(t *testing.T, r *Runner, at time.Time) time.Time {
 	t.Helper()
-	for attempt := 1; attempt <= 5; attempt++ {
+	for attempt := 1; attempt <= maxMailAttempts; attempt++ {
 		if err := r.deliver(t.Context(), at); err != nil {
 			t.Fatal(err)
 		}
@@ -102,13 +94,13 @@ func rejectMailFiveTimes(t *testing.T, r *Runner, at time.Time) time.Time {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if attempt < 5 {
+		if attempt < maxMailAttempts {
 			if len(s.Outbox) != 2 || s.Outbox[0].Attempts != attempt || len(s.DeadLetters) != 0 || s.MailCredentialFailed {
 				t.Fatalf("premature dead letter on attempt %d: %+v", attempt, s)
 			}
 			at = s.Outbox[0].NextAttempt
 		}
-		if attempt == 4 {
+		if attempt == maxMailAttempts-1 {
 			restartMailRunner(t, r) // The retry count must survive a restart too.
 		}
 	}
@@ -123,7 +115,7 @@ func checkDeadLetter(t *testing.T, r *Runner, mail *Mail, status int, at time.Ti
 	}
 	d := s.DeadLetters[0]
 	if d.ID != mail.ID || d.Subject != mail.Subject || d.Body != mail.Body || d.IncidentID != mail.IncidentID ||
-		d.Attempts != 5 || d.Status != status || !d.Created.Equal(mail.Created) || !d.Failed.Equal(at) {
+		d.Attempts != maxMailAttempts || d.Status != status || !d.Created.Equal(mail.Created) || !d.Failed.Equal(at) {
 		t.Fatalf("incomplete dead letter: %+v", d)
 	}
 	withheld := status == 401 || status == 403
@@ -229,7 +221,7 @@ func TestPreviewAndFailedSendKeepCredentialFailure(t *testing.T) {
 		t.Fatal("preview cleared the credential failure or sent real mail")
 	}
 	r.Config.SendMail = true
-	for range 5 {
+	for range maxMailAttempts {
 		if err := r.deliver(t.Context(), at); err != nil {
 			t.Fatal(err)
 		}
@@ -291,14 +283,7 @@ func TestDeadLetterBoundAndSnapshotIsolation(t *testing.T) {
 
 // Not parallel: it captures the process-wide default logger.
 func TestDeadLetterLogRequiresCommit(t *testing.T) {
-	var logs strings.Builder
-	previous, writer, flags := slog.Default(), log.Writer(), log.Flags()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() {
-		slog.SetDefault(previous)
-		log.SetOutput(writer)
-		log.SetFlags(flags)
-	})
+	logs := captureLogs(t)
 	cfg, store := testStore(t)
 	cfg.SendMail = true
 	at := time.Now()
@@ -359,9 +344,8 @@ func TestStoreRejectsOversizedDeadLetters(t *testing.T) {
 
 func TestMailCheckIsQueuedOnceWhileCredentialFailureIsLatched(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	cfg.Site, cfg.SendMail = "Test", true
-	e, at := Engine{cfg}, time.Now()
+	e, _ := testEngine()
+	at := time.Now()
 	for _, tc := range []struct {
 		name     string
 		state    State
@@ -417,29 +401,20 @@ func TestRunQueuesMailCheckSoTheLatchCanClear(t *testing.T) {
 	})
 }
 
-type healthyRunProbe struct{ polls uint64 }
-
-func (p *healthyRunProbe) Read(context.Context, Bookmark) (Probe, error) {
-	p.polls++
-	return *healthyProbe(time.Now(), p.polls*1920000), nil
-}
-
 func TestMailCheckWaitsForAFullOutboxToDrain(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg, store := testStore(t)
 		cfg.SendMail = true
 		if err := store.Update(func(s *State) error {
 			s.MailCredentialFailed = true
-			for i := range maxOutbox {
-				s.Outbox = append(s.Outbox, Mail{ID: uint64(i) + 1, Preview: true, Created: time.Now()})
-			}
+			fillOutbox(s, &Mail{Preview: true, Created: time.Now()})
 			s.NextID = maxOutbox
 			return nil
 		}); err != nil {
 			t.Fatal(err)
 		}
 		sender := &fakeSender{}
-		r := Runner{Config: cfg, Store: store, Probe: &healthyRunProbe{}, Sender: sender}
+		r := Runner{Config: cfg, Store: store, Probe: &readinessProbe{}, Sender: sender}
 		ctx, cancel := context.WithCancel(t.Context())
 		done := make(chan error, 1)
 		go func() { done <- r.Run(ctx) }()

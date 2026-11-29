@@ -202,15 +202,7 @@ func TestRetryAfterPersistsAcrossRestart(t *testing.T) {
 			if err := runner.deliver(t.Context(), at); err != nil {
 				t.Fatal(err)
 			}
-			if err := store.Close(); err != nil {
-				t.Fatal(err)
-			}
-			reopened, err := OpenStore(&cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = reopened.Close() }()
-			state, err := reopened.Snapshot()
+			state, err := reopenStore(t, &cfg, store).Snapshot()
 			if err != nil || len(state.Outbox) != 1 || state.Outbox[0].NextAttempt.Before(at.Add(2*time.Minute)) {
 				t.Fatalf("rate-limit deadline not durable: %+v %v", state.Outbox, err)
 			}

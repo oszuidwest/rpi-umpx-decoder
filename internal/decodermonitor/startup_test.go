@@ -12,9 +12,8 @@ func TestEngineStartupGrace(t *testing.T) {
 	for _, active := range []string{"activating", "active", "failed"} {
 		t.Run(active, func(t *testing.T) {
 			t.Parallel()
-			cfg := DefaultConfig()
-			cfg.UnknownSeconds = 10
-			e, s := Engine{cfg}, State{Version: 1}
+			e, s := testEngine(func(c *Config) { c.UnknownSeconds = 10 })
+			cfg := e.Config
 			at := time.Now()
 			for i := 0; i < cfg.StartupGraceSeconds/cfg.PollSeconds; i++ {
 				now := at.Add(seconds(i * cfg.PollSeconds))
@@ -42,8 +41,8 @@ func TestEngineStartupGrace(t *testing.T) {
 
 func TestEngineStartupGraceBlocksRecovery(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	e, s := Engine{cfg}, State{Version: 1}
+	e, s := testEngine()
+	cfg := e.Config
 	at := time.Now()
 	advance(t, &e, &s, healthyProbe(at, 0), at)
 	at = at.Add(10 * time.Second)
@@ -80,9 +79,8 @@ func TestEngineStartupFaultExpires(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := DefaultConfig()
-			cfg.StartupGraceSeconds, cfg.UnknownSeconds = tc.grace, 3600
-			e, s := Engine{cfg}, State{Version: 1}
+			e, s := testEngine(func(c *Config) { c.StartupGraceSeconds, c.UnknownSeconds = tc.grace, 3600 })
+			cfg := e.Config
 			at := time.Now()
 			expires := max(tc.grace-tc.age, 0)
 			for elapsed := 0; elapsed <= expires+cfg.PollSeconds; elapsed += cfg.PollSeconds {
@@ -109,9 +107,8 @@ func TestEngineStartupFaultExpires(t *testing.T) {
 
 func TestEngineCrashLoopCannotRenewGrace(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	cfg.UnknownSeconds = 3600
-	e, s := Engine{cfg}, State{Version: 1}
+	e, s := testEngine(func(c *Config) { c.UnknownSeconds = 3600 })
+	cfg := e.Config
 	at := time.Now()
 	for elapsed := 0; elapsed <= cfg.StartupGraceSeconds+cfg.PollSeconds; elapsed += cfg.PollSeconds {
 		now := at.Add(seconds(elapsed))
@@ -132,9 +129,7 @@ func TestEngineCrashLoopCannotRenewGrace(t *testing.T) {
 
 func TestEnginePlaybackProgressRenewsStartupBound(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	cfg.UnknownSeconds = 3600
-	e, s := Engine{cfg}, State{Version: 1}
+	e, s := testEngine(func(c *Config) { c.UnknownSeconds = 3600 })
 	at := time.Now()
 	for elapsed := 0; elapsed <= 80; elapsed += 10 {
 		now := at.Add(seconds(elapsed))
@@ -162,8 +157,8 @@ func TestEngineRestartWarningAndRecovery(t *testing.T) {
 	for _, pid := range []int{200, 0} {
 		t.Run(fmt.Sprint(pid), func(t *testing.T) {
 			t.Parallel()
-			cfg := DefaultConfig()
-			e, s := Engine{cfg}, State{Version: 1}
+			e, s := testEngine()
+			cfg := e.Config
 			at := time.Now()
 			advance(t, &e, &s, healthyProbe(at, 0), at)
 			advance(t, &e, &s, healthyProbe(at.Add(10*time.Second), 1920000), at.Add(10*time.Second))
@@ -237,9 +232,7 @@ func TestEngineRestartRequiresKnownPreviousPID(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			cfg := DefaultConfig()
-			cfg.UnknownSeconds = 3600
-			e, s := Engine{cfg}, State{Version: 1}
+			e, s := testEngine(func(c *Config) { c.UnknownSeconds = 3600 })
 			at := time.Now()
 			advance(t, &e, &s, healthyProbe(at, 0), at)
 			at = at.Add(10 * time.Second)
@@ -257,9 +250,8 @@ func TestEngineRestartRequiresKnownPreviousPID(t *testing.T) {
 
 func TestEngineStartupBoundResetsAfterObservationBreak(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	cfg.UnknownSeconds = 3600
-	e, s := Engine{cfg}, State{Version: 1}
+	e, s := testEngine(func(c *Config) { c.UnknownSeconds = 3600 })
+	cfg := e.Config
 	at := time.Now()
 	for elapsed := 0; elapsed < cfg.StartupGraceSeconds; elapsed += 10 {
 		now := at.Add(seconds(elapsed))
@@ -281,8 +273,8 @@ func TestEngineStartupBoundResetsAfterObservationBreak(t *testing.T) {
 
 func TestEngineStartupGraceRestartsFaultConfirmation(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	e, s := Engine{cfg}, State{Version: 1}
+	e, s := testEngine()
+	cfg := e.Config
 	at := time.Now()
 	for i, active := range []string{"inactive", "activating", "inactive", "inactive"} {
 		now := at.Add(seconds(i * cfg.PollSeconds))
@@ -301,9 +293,8 @@ func TestEngineStartupGraceRestartsFaultConfirmation(t *testing.T) {
 
 func TestEngineRepeatedRestartsEscalateEvenWhenPlaybackStarts(t *testing.T) {
 	t.Parallel()
-	cfg := DefaultConfig()
-	cfg.UnknownSeconds = 3600
-	e, s := Engine{cfg}, State{Version: 1}
+	e, s := testEngine(func(c *Config) { c.UnknownSeconds = 3600 })
+	cfg := e.Config
 	at := time.Now()
 	// The decoder crashes right after opening its PCM: activating and a
 	// RUNNING poll under a fresh PID alternate, so pointers never progress.
