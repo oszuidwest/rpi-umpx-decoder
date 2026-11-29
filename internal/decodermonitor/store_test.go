@@ -493,3 +493,18 @@ func TestStoreStrictRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestOpenStoreRequiresPrivateDirectory(t *testing.T) {
+	t.Parallel()
+	cfg, store := testStore(t)
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(cfg.StateDir, 0o755); err != nil { //nolint:gosec // Deliberately public directory must be refused.
+		t.Fatal(err)
+	}
+	if reopened, err := OpenStore(&cfg); err == nil {
+		_ = reopened.Close()
+		t.Fatal("state directory readable by others accepted")
+	}
+}
