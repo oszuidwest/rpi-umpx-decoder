@@ -75,7 +75,7 @@ func (s *Store) Close() error {
 }
 
 func (s *Store) load() (State, error) {
-	f, err := s.root.Open("state.json")
+	f, err := s.root.OpenFile("state.json", os.O_RDONLY|openNonblock, 0)
 	if errors.Is(err, os.ErrNotExist) {
 		return State{Version: 1}, nil
 	}

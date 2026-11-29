@@ -114,7 +114,7 @@ func LoadEmail(path string) (EmailConfig, error) {
 
 // readPrivateJSON rejects duplicate, unknown and case-variant keys.
 func readPrivateJSON(path string, target any) error {
-	f, err := os.Open(path) //nolint:gosec // Administrator-selected configuration path, never remote input.
+	f, err := os.OpenFile(path, os.O_RDONLY|openNonblock, 0) //nolint:gosec // Administrator-selected configuration path, never remote input.
 	if err != nil {
 		return fmt.Errorf("open configuration: %w", err)
 	}
