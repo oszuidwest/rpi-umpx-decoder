@@ -192,7 +192,10 @@ func (p *LocalProbe) systemJournal() error {
 	return nil
 }
 
-// CheckJournal fails unless journald holds records of the current boot.
+// CheckJournal fails unless journald holds records of the current boot. This
+// also catches a stale system.journal left after Storage=none, which the
+// per-poll file check cannot. systemd 252 ignores -n with --list-boots, so
+// the whole list is searched.
 func (p *LocalProbe) CheckJournal(ctx context.Context) error {
 	root, err := os.OpenRoot(cmp.Or(p.procRoot, "/proc"))
 	if err != nil {
@@ -207,7 +210,7 @@ func (p *LocalProbe) CheckJournal(ctx context.Context) error {
 	bootID = strings.ReplaceAll(strings.TrimSpace(bootID), "-", "")
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, cmp.Or(p.journalctlPath, "/usr/bin/journalctl"), "--list-boots", "-n", "1", "--quiet") //nolint:gosec // Private test override; production uses the fixed absolute path.
+	cmd := exec.CommandContext(ctx, cmp.Or(p.journalctlPath, "/usr/bin/journalctl"), "--list-boots", "--quiet") //nolint:gosec // Private test override; production uses the fixed absolute path.
 	cmd.WaitDelay = time.Second
 	output, err := cmd.Output()
 	if err != nil {

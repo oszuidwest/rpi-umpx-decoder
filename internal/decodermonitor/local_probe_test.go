@@ -243,12 +243,13 @@ func TestCheckJournalRequiresCurrentBoot(t *testing.T) {
 	})
 	for _, tc := range []struct{ name, script, want string }{
 		{"current", "echo ' 0 0f3a2b1c4d5e6f708192a3b4c5d6e7f8 Sun 2026-11-29 20:00:00 CET-Sun 2026-11-29 22:00:00 CET'\n", ""},
+		{"current_after_older", "echo '-1 ffffffffffffffffffffffffffffffff Sun 2026-11-01 20:00:00 CET-Sun 2026-11-01 22:00:00 CET'\necho ' 0 0f3a2b1c4d5e6f708192a3b4c5d6e7f8 Sun 2026-11-29 20:00:00 CET-Sun 2026-11-29 22:00:00 CET'\n", ""},
 		{"older", "echo ' 0 ffffffffffffffffffffffffffffffff Sun 2026-11-01 20:00:00 CET-Sun 2026-11-01 22:00:00 CET'\n", "no journal for the current boot"},
 		{"empty", "exit 0\n", "no journal for the current boot"},
 		{"failed", "exit 1\n", "list journal boots: exit status 1"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := LocalProbe{journalctlPath: fakeCommand(t, `[ "$*" = "--list-boots -n 1 --quiet" ] || exit 9
+			p := LocalProbe{journalctlPath: fakeCommand(t, `[ "$*" = "--list-boots --quiet" ] || exit 9
 `+tc.script), procRoot: procRoot}
 			err := p.CheckJournal(t.Context())
 			if got := fmt.Sprint(err); (tc.want == "" && err != nil) || (tc.want != "" && got != tc.want) {
