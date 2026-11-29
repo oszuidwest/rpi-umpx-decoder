@@ -225,6 +225,9 @@ func TestUnknownReasonNamesServiceFaultBeforePCM(t *testing.T) {
 		{"inactive_unavailable", func(p *Probe) { p.Active, p.MainPID, p.PCM = "inactive", 0, PCM{State: "unavailable"} }, "decoder service is not active; playback PCM unavailable"},
 		{"no_mainpid_foreign_owner", func(p *Probe) { p.MainPID, p.PCM.Owner = 0, 321 }, "decoder service is not active; playback PCM owner PID 321 differs from decoder MainPID 0"},
 		{"active_unavailable", func(p *Probe) { p.PCM = PCM{State: "unavailable"} }, "playback PCM unavailable"},
+		{"foreign_xrun", func(p *Probe) { p.PCM.State, p.PCM.Owner = "XRUN", 321 }, "playback PCM owner PID 321 differs from decoder MainPID 100"},
+		{"foreign_prepared", func(p *Probe) { p.PCM.State, p.PCM.Owner = "PREPARED", 321 }, "playback PCM owner PID 321 differs from decoder MainPID 100"},
+		{"closed", func(p *Probe) { p.PCM = PCM{State: "closed"} }, ""},
 		{"healthy", func(*Probe) {}, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

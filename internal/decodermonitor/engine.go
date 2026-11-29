@@ -235,6 +235,9 @@ func (e *Engine) playback(s *State, p *Probe, continuous, starting bool) (progre
 		fault = "decoder service is not active"
 	case p.PCM.State == "unavailable":
 		unobserved = true
+	case p.PCM.State != "closed" && p.PCM.Owner != p.MainPID:
+		// Another process holds the device, so its state says nothing about the decoder.
+		unobserved = true
 	case p.PCM.State != "RUNNING":
 		fault = "playback PCM is not running (" + p.PCM.State + ")"
 	}

@@ -249,6 +249,46 @@ func TestEngineFaultsAndMissingTelemetry(t *testing.T) {
 	}
 }
 
+// A PCM held by another process is unobserved in every owned state, while the
+// same states held by the decoder, and a closed PCM, still confirm a fault.
+func TestEngineForeignPCMOwnerIsUnknown(t *testing.T) {
+	for _, tc := range []struct {
+		name, state string
+		owner       int
+		fault       string
+	}{
+		{"foreign_xrun", "XRUN", 200, ""},
+		{"foreign_prepared", "PREPARED", 200, ""},
+		{"decoder_xrun", "XRUN", 100, "playback PCM is not running (XRUN)"},
+		{"closed", "closed", 0, "playback PCM is not running (closed)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			e, s := testEngine()
+			at := time.Now()
+			for i := range 3 {
+				p := healthyProbe(at, uint64(i)*1920000)
+				p.PCM.State, p.PCM.Owner = tc.state, tc.owner
+				advance(t, &e, &s, p, at)
+				if i == 0 && s.Incident.ID != 0 {
+					t.Fatalf("first poll skipped fault confirmation: %+v", s.Incident)
+				}
+				if tc.fault == "" && p.Reason != "playback PCM owner PID 200 differs from decoder MainPID 100" {
+					t.Fatalf("poll %d reason = %q", i, p.Reason)
+				}
+				at = at.Add(10 * time.Second)
+			}
+			if tc.fault == "" {
+				if s.Incident.ID != 0 || len(s.Outbox) != 0 || s.observing() {
+					t.Fatalf("foreign PCM state became a fault or health: %+v", s)
+				}
+			} else if s.Incident.Reason != tc.fault || s.Incident.Severity != "critical" {
+				t.Fatalf("decoder PCM fault not confirmed: %+v", s.Incident)
+			}
+		})
+	}
+}
+
 func TestEngineExplicitFaultsRequireContinuousPolls(t *testing.T) {
 	for _, tc := range []struct {
 		name      string
