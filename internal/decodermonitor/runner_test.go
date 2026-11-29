@@ -267,7 +267,7 @@ func TestFullOutboxDoesNotStopObservation(t *testing.T) {
 		if err := r.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 			t.Fatalf("full outbox ended observation: %v", err)
 		}
-		if r.ready(time.Now()) {
+		if !r.blocked || r.ready(time.Now()) {
 			t.Fatal("heartbeat allowed while observations cannot be committed")
 		}
 		s, err := store.Snapshot()
