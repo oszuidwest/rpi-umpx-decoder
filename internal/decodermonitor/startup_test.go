@@ -105,6 +105,25 @@ func TestEngineStartupFaultExpires(t *testing.T) {
 	}
 }
 
+// systemctl is read after /proc/uptime, so a start between the two samples
+// has an ActiveEnterTimestampMonotonic later than the uptime.
+func TestEngineStartAfterUptimeSampleIsStarting(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	p := healthyProbe(at, 0)
+	p.Monotonic, p.ActiveEnterMonotonic, p.PCM = 1000, 1000.5, PCM{State: "closed"}
+	advance(t, &e, &s, p, at)
+	if want := "decoder starting (playback PCM is not running (closed))"; p.Reason != want {
+		t.Fatalf("reason = %q, want %q", p.Reason, want)
+	}
+	// The bound since the decoder was last healthy still ends the grace.
+	s.NotHealthySince = at.Add(-seconds(e.Config.StartupGraceSeconds))
+	if e.starting(&s, p, at) {
+		t.Fatal("a fresh start timestamp renewed an expired startup bound")
+	}
+}
+
 func TestEngineCrashLoopCannotRenewGrace(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine(func(c *Config) { c.UnknownSeconds = 3600 })

@@ -221,8 +221,9 @@ func (e *Engine) starting(s *State, p *Probe, now time.Time) bool {
 	// /proc/uptime includes suspend time; on a Pi without suspend it agrees
 	// with systemd's CLOCK_MONOTONIC ActiveEnterTimestampMonotonic.
 	age := p.Monotonic - p.ActiveEnterMonotonic
+	// A negative age is a start between the uptime and systemctl samples.
 	// Repeated starts cannot renew grace without observed playback progress.
-	recent := p.ActiveEnterMonotonic > 0 && age >= 0 && age < grace
+	recent := p.ActiveEnterMonotonic > 0 && age < grace
 	return (p.Active == "activating" || recent) && now.Sub(s.NotHealthySince) < seconds(e.Config.StartupGraceSeconds)
 }
 
