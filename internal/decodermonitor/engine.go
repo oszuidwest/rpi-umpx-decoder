@@ -169,7 +169,9 @@ func (e *Engine) Step(s *State, p *Probe, now time.Time) error {
 	} else if err := e.observed(s, now); err != nil {
 		return err
 	}
-	s.Bookmark = p.Bookmark
+	if p.JournalErr == nil {
+		s.Bookmark = p.Bookmark // an unreadable journal says nothing about the cursor
+	}
 	s.LastPCM, s.LastPID = p.PCM, p.MainPID
 	if p.Active == "unknown" {
 		s.LastPID = 0 // a failed status read cannot establish a restart baseline

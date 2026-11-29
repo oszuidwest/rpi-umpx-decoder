@@ -589,3 +589,17 @@ func TestEngineReasonNamesFaultAwaitingConfirmation(t *testing.T) {
 		})
 	}
 }
+
+func TestEngineJournalErrorKeepsBookmark(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	s.Bookmark = Bookmark{Cursor: "saved", Key: "proof"}
+	p := healthyProbe(at, 0)
+	p.JournalErr, p.Gap, p.CaughtUp = errors.New("journalctl failed"), true, false
+	p.Bookmark = Bookmark{Cursor: "other"}
+	advance(t, &e, &s, p, at)
+	if s.Bookmark != (Bookmark{Cursor: "saved", Key: "proof"}) {
+		t.Fatalf("unreadable journal moved the bookmark: %+v", s.Bookmark)
+	}
+}
