@@ -94,30 +94,56 @@ func (s *Store) load() (State, error) {
 	return state, nil
 }
 
-// current returns a copy of the committed state. After a failed write it
+// committed returns the committed state itself. After a failed write it
 // re-reads disk, because the rename may have succeeded before the error. The
 // next Update then rewrites the file, re-establishing its durability.
-func (s *Store) current() (State, error) {
+func (s *Store) committed() (*State, error) {
 	if !s.loaded {
 		state, err := s.load()
 		if err != nil {
-			return State{}, err
+			return nil, err
 		}
 		s.state, s.saved, s.loaded = state, nil, true
 	}
-	state := s.state
-	// Every slice is cloned: a rejected change must not alter committed state.
-	state.Recent, state.Outbox = slices.Clone(s.state.Recent), slices.Clone(s.state.Outbox)
-	state.DeadLetters = slices.Clone(s.state.DeadLetters)
-	state.Restarts = slices.Clone(s.state.Restarts)
-	return state, nil
+	return &s.state, nil
 }
 
-// Snapshot returns the committed state.
+// current returns a copy of the committed state.
+func (s *Store) current() (State, error) {
+	state, err := s.committed()
+	if err != nil {
+		return State{}, err
+	}
+	return state.clone(), nil
+}
+
+// clone copies every slice: a rejected change must not alter committed state.
+func (s *State) clone() State {
+	c := *s
+	c.Recent, c.Outbox = slices.Clone(s.Recent), slices.Clone(s.Outbox)
+	c.DeadLetters = slices.Clone(s.DeadLetters)
+	c.Restarts = slices.Clone(s.Restarts)
+	return c
+}
+
+// Snapshot returns a copy of the committed state.
 func (s *Store) Snapshot() (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.current()
+}
+
+// View calls read with the committed state under the store lock, without
+// copying it. read must not modify the state, call the Store, block, or keep
+// the pointer or any of its slices after it returns; use Snapshot for a copy.
+func (s *Store) View(read func(*State) error) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	state, err := s.committed()
+	if err != nil {
+		return err
+	}
+	return read(state)
 }
 
 // Update persists one transition and its notifications without network I/O.

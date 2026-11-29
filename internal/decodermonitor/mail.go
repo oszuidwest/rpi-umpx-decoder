@@ -84,6 +84,19 @@ func NewMailSender(cfg *Config) (Sender, error) {
 // noRedirect never forwards credentials, tokens or heartbeat URLs elsewhere.
 func noRedirect(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 
+// newNoRedirectClient returns a client that uses the default transport and
+// never follows redirects.
+func newNoRedirectClient(timeout time.Duration) *http.Client {
+	return &http.Client{Timeout: timeout, CheckRedirect: noRedirect}
+}
+
+// drainClose discards up to 4 KiB of the body, so the connection can be
+// reused, and closes it.
+func drainClose(resp *http.Response) {
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	_ = resp.Body.Close()
+}
+
 type graphSender struct {
 	config     EmailConfig
 	recipients []graphRecipient
@@ -102,7 +115,7 @@ func newGraphSender(cfg *EmailConfig) *graphSender {
 	return &graphSender{
 		config:     *cfg,
 		recipients: recipients,
-		client:     &http.Client{Timeout: 30 * time.Second, CheckRedirect: noRedirect},
+		client:     newNoRedirectClient(30 * time.Second),
 		tokenURL:   "https://login.microsoftonline.com/" + cfg.TenantID + "/oauth2/v2.0/token",
 		mailURL:    "https://graph.microsoft.com/v1.0/users/" + url.PathEscape(cfg.FromAddress) + "/sendMail",
 	}
@@ -149,8 +162,7 @@ func (c *graphSender) SendMail(ctx context.Context, subject, body string) error 
 	if err != nil {
 		return err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+	defer drainClose(resp)
 	if resp.StatusCode != http.StatusAccepted {
 		return rejected(resp, time.Now())
 	}
