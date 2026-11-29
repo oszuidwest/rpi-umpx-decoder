@@ -88,14 +88,15 @@ func TestEngineImpactEscalationAndNoFalseRecovery(t *testing.T) {
 	if s.Incident.ID != 0 {
 		t.Fatalf("incident did not recover after a fresh 15-minute window: %+v", s.Incident)
 	}
-	recoveries := 0
-	for _, mail := range s.Outbox {
-		if strings.Contains(mail.Subject, "[RECOVERY]") {
-			recoveries++
-		}
+	want := []string{"[WARNING]", "[CRITICAL]", "[UNKNOWN]", "[MONITORING OK]", "[RECOVERY]"}
+	got := subjects(&s)
+	if len(got) != len(want) {
+		t.Fatalf("notices %q, want prefixes %q", got, want)
 	}
-	if recoveries != 1 {
-		t.Fatalf("recovery mails: %d", recoveries)
+	for i, prefix := range want {
+		if !strings.HasPrefix(got[i], prefix) {
+			t.Fatalf("notices %q, want prefixes %q", got, want)
+		}
 	}
 }
 
