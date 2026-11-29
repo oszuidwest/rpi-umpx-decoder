@@ -22,12 +22,15 @@ import (
 	"unicode"
 )
 
-// One poll takes at least twice the ~22,000 lines a minute that the decoder
-// logs during a stream fault; a slower reader falls behind and its impact
+// One journalctl batch holds at most maxRecords records or maxBatchBytes. One
+// poll reads up to maxBatches of them, about 65,000 records: three times the
+// ~22,000 lines a minute that the decoder logs during a stream fault, so even
+// a 60-second poll keeps up. A slower reader falls behind and its impact
 // records turn historical.
 const (
 	maxRecords    = 8192
 	maxBatchBytes = 8 << 20
+	maxBatches    = 8
 )
 
 // Bookmark keeps the opaque journal cursor and the canonical entry fingerprint.
@@ -242,10 +245,10 @@ func (p *LocalProbe) Read(ctx context.Context, bookmark Bookmark) (Probe, error)
 	var journal journalRead
 	journalErr := p.systemJournal()
 	if journalErr == nil {
-		journal, journalErr = p.readJournal(journalCtx, bookmark)
+		journal, journalErr = p.readBatches(journalCtx, bookmark)
 	}
 	if journalErr == nil && journal.Gap {
-		journal, journalErr = p.readJournal(journalCtx, Bookmark{})
+		journal, journalErr = p.readBatches(journalCtx, Bookmark{})
 		journal.Gap = true
 	}
 	journalCancel()
@@ -255,6 +258,26 @@ func (p *LocalProbe) Read(ctx context.Context, bookmark Bookmark) (Probe, error)
 		result.journalRead = journal
 	}
 	return result, nil
+}
+
+// readBatches reads bounded batches, each from the bookmark the previous one
+// returned, until one is caught up or finds a gap, or maxBatches were read.
+// When ctx ends after the first batch, the records read so far are kept and
+// the read is not caught up, so the next poll continues after them.
+func (p *LocalProbe) readBatches(ctx context.Context, bookmark Bookmark) (journalRead, error) {
+	result, err := p.readJournal(ctx, bookmark)
+	for batches := 1; err == nil && !result.CaughtUp && !result.Gap && batches < maxBatches && ctx.Err() == nil; batches++ {
+		next, nextErr := p.readJournal(ctx, result.Bookmark)
+		if nextErr != nil {
+			if ctx.Err() != nil {
+				break
+			}
+			return journalRead{}, nextErr
+		}
+		next.Records = append(result.Records, next.Records...)
+		result = next
+	}
+	return result, err
 }
 
 func (p *LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journalRead, error) {

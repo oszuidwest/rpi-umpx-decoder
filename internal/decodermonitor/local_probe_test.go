@@ -136,6 +136,69 @@ func TestLocalProbeJournalTruncationCancelsReader(t *testing.T) {
 	}
 }
 
+// writeBacklog writes records+1 journal lines, the first one the overlap
+// entry, and returns a fake journalctl that serves them from --cursor on.
+func writeBacklog(t *testing.T, records int) (journal string, bookmark Bookmark) {
+	t.Helper()
+	var data strings.Builder
+	for i := range records + 1 {
+		data.WriteString(journalLine(t, "c"+strconv.Itoa(i), "Buffer filling", "1792397600000000"))
+	}
+	path := filepath.Join(t.TempDir(), "journal")
+	writeTestFile(t, path, data.String())
+	first, _, _ := strings.Cut(data.String(), "\n")
+	record, err := decodeRecord([]byte(first))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Line n+1 holds cursor cn.
+	return `for a; do case "$a" in --cursor=c*) n=${a#--cursor=c} ;; esac; done
+exec tail -n +$((n+1)) '` + path + `'
+`, Bookmark{Cursor: record.Cursor, Key: record.Key}
+}
+
+// A poll reads further batches from where the last one stopped, up to
+// maxBatches, so a backlog of three batches is read in one poll. readBatches
+// is called without Read's five-second deadline, which a race-enabled run
+// could exceed.
+func TestLocalProbeReadsBatchesUntilCaughtUp(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		backlog, read int
+		caughtUp      bool
+	}{
+		{"three_batches", 3 * maxRecords, 3 * maxRecords, true},
+		{"batch_cap", (maxBatches + 1) * maxRecords, maxBatches * maxRecords, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			journal, bookmark := writeBacklog(t, tc.backlog)
+			p := testLocalProbe(t, journal)
+			result, err := p.readBatches(t.Context(), bookmark)
+			if err != nil || result.Gap || result.CaughtUp != tc.caughtUp || len(result.Records) != tc.read || result.Bookmark.Cursor != "c"+strconv.Itoa(tc.read) {
+				t.Fatalf("backlog read wrong: records=%d caught_up=%v gap=%v bookmark=%v err=%v", len(result.Records), result.CaughtUp, result.Gap, result.Bookmark.Cursor, err)
+			}
+			for i, record := range result.Records {
+				if record.Cursor != "c"+strconv.Itoa(i+1) {
+					t.Fatalf("record %d has cursor %s: batches out of order", i, record.Cursor)
+				}
+			}
+		})
+	}
+}
+
+// A deadline during a later batch keeps the batches already read.
+func TestLocalProbeDeadlineKeepsEarlierBatches(t *testing.T) {
+	journal, bookmark := writeBacklog(t, 2*maxRecords)
+	p := testLocalProbe(t, `case "$*" in *--cursor=c0*) ;; *) exec sleep 30 ;; esac
+`+journal)
+	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	defer cancel()
+	result, err := p.Read(ctx, bookmark)
+	if err != nil || result.JournalErr != nil || result.Gap || result.CaughtUp || len(result.Records) != maxRecords || result.Bookmark.Cursor != "c"+strconv.Itoa(maxRecords) {
+		t.Fatalf("deadline lost the first batch: records=%d caught_up=%v gap=%v bookmark=%v err=%v %v", len(result.Records), result.CaughtUp, result.Gap, result.Bookmark.Cursor, result.JournalErr, err)
+	}
+}
+
 func TestLocalProbeJournalGapRereadsSince(t *testing.T) {
 	p := testLocalProbe(t, `printf '%s\n' "$@" END >> "$0.args"
 case "$*" in
