@@ -50,14 +50,15 @@ If you enable heartbeat monitoring during installation, the system will perform 
 For M365 email alerts about logged buffer starvation, inserted silence or stalled
 primary MPX playback and observed decoder restarts/stops, see the
 [local MicroMPX watchdog](docs/micrompx-watchdog.md).
-It runs independently on each decoder Pi, uses only the Go standard library and
-never restarts, resets or changes the decoder. Incident notices include a journal
-cursor export command when journal impact records are available; records remain
-in journald and depend on its retention and persistence.
+It runs independently on each decoder Pi and uses only the Go standard library.
+Incident notices include a journal cursor export command when journal impact
+records are available; records remain in journald and depend on its retention
+and persistence.
 Installation is optional and manual:
 `install.sh` does not install it. Start in preview mode
-before enabling real mail. The example service restarts only the watchdog, never
-the decoder; the guide's restart policy section explains its start limit.
+before enabling real mail. The watchdog never restarts, resets or changes the
+decoder, and its example service restarts only the watchdog; the guide's restart
+policy section explains its start limit.
 
 # Troubleshooting
 
