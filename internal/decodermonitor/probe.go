@@ -286,16 +286,19 @@ func (p *LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journa
 	if err := cmd.Start(); err != nil {
 		return journalRead{}, fmt.Errorf("start journal reader: %w", err)
 	}
-	result, readErr := parseJournal(pipe, bookmark)
-	truncated := readErr == nil && (!result.CaughtUp || result.Gap)
-	if readErr != nil || truncated {
+	result, eof, readErr := parseJournal(pipe, bookmark)
+	if readErr != nil || !eof {
+		// journalctl may still be writing; the exit status of a canceled
+		// reader says nothing about the journal.
 		cancel()
 	}
 	waitErr := cmd.Wait()
 	if readErr != nil {
 		return journalRead{}, readErr
 	}
-	if !truncated && waitErr != nil {
+	// After EOF, including a gap found there, a failed exit means the output
+	// may be incomplete, so it is not taken as a missing overlap.
+	if eof && waitErr != nil {
 		return journalRead{}, fmt.Errorf("journal reader failed: %w", waitErr)
 	}
 	if stderr.Len() != 0 {
@@ -305,7 +308,9 @@ func (p *LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journa
 	return result, nil
 }
 
-func parseJournal(input io.Reader, bookmark Bookmark) (journalRead, error) {
+// parseJournal reports eof when it read all output, rather than stopping at
+// the batch budget or at a first line that is not the saved overlap entry.
+func parseJournal(input io.Reader, bookmark Bookmark) (journalRead, bool, error) {
 	result := journalRead{Bookmark: bookmark}
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 4096), maxDocument)
@@ -314,16 +319,16 @@ func parseJournal(input io.Reader, bookmark Bookmark) (journalRead, error) {
 		line := scanner.Bytes()
 		size += len(line) + 1
 		if size > maxDocument || len(result.Records) >= maxRecords {
-			return result, nil
+			return result, false, nil
 		}
 		record, err := decodeRecord(line)
 		if err != nil {
-			return journalRead{}, err
+			return journalRead{}, false, err
 		}
 		if !verified {
 			if bookmark.Key == "" || record.Key != bookmark.Key {
 				result.Gap = true
-				return result, nil
+				return result, false, nil
 			}
 			verified = true
 			continue
@@ -332,14 +337,14 @@ func parseJournal(input io.Reader, bookmark Bookmark) (journalRead, error) {
 		result.Bookmark = Bookmark{Cursor: record.Cursor, Key: record.Key}
 	}
 	if err := scanner.Err(); err != nil {
-		return journalRead{}, fmt.Errorf("read journal output: %w", err)
+		return journalRead{}, false, fmt.Errorf("read journal output: %w", err)
 	}
 	if !verified {
 		result.Gap = true
-		return result, nil
+		return result, true, nil
 	}
 	result.CaughtUp = true
-	return result, nil
+	return result, true, nil
 }
 
 func decodeRecord(line []byte) (Record, error) {

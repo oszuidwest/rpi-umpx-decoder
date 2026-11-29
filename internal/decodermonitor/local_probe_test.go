@@ -257,3 +257,22 @@ func TestCheckJournalRequiresCurrentBoot(t *testing.T) {
 		})
 	}
 }
+
+// Not parallel: a forked fake can briefly inherit another test's store
+// lock before exec on macOS.
+func TestLocalProbeJournalFailureAfterEOFIsNotAGap(t *testing.T) {
+	p := testLocalProbe(t, `case "$*" in
+ *--cursor=*) exit 3 ;;
+esac
+cat <<'JOURNAL'
+`+journalLine(t, "backfill", "recent entry", "1792397620000000")+`JOURNAL
+`)
+	bookmark := Bookmark{Cursor: "saved", Key: "saved-key"}
+	result, err := p.Read(t.Context(), bookmark)
+	if err != nil || result.JournalErr == nil || result.JournalErr.Error() != "journal reader failed: exit status 3" {
+		t.Fatalf("failed cursor read became a silent gap fallback: %+v %v", result, err)
+	}
+	if result.Bookmark != bookmark || len(result.Records) != 0 {
+		t.Fatalf("failed journal read advanced: %+v", result)
+	}
+}

@@ -32,12 +32,12 @@ func TestJournalOpaqueCursorAliasAndLostAnchor(t *testing.T) {
 	bookmark := Bookmark{Cursor: record.Cursor, Key: record.Key}
 	alias := journalLine(t, "different-opaque-alias", "Buffer filling", "1792397600000000")
 	next := journalLine(t, "next", "Buffer empty", "1792397610000000")
-	result, err := parseJournal(strings.NewReader(alias+next), bookmark)
+	result, _, err := parseJournal(strings.NewReader(alias+next), bookmark)
 	if err != nil || result.Gap || !result.CaughtUp || len(result.Records) != 1 || result.Bookmark.Cursor != "next" {
 		t.Fatalf("opaque alias rejected: %+v %v", result, err)
 	}
 	for _, input := range []string{next, ""} {
-		result, err := parseJournal(strings.NewReader(input), bookmark)
+		result, _, err := parseJournal(strings.NewReader(input), bookmark)
 		if err != nil || !result.Gap || result.CaughtUp {
 			t.Fatalf("missing anchor was trusted: %+v %v", result, err)
 		}
@@ -50,12 +50,12 @@ func TestJournalBoundsAndMalformedRecords(t *testing.T) {
 	for i := range maxRecords + 1 {
 		input.WriteString(journalLine(t, string(rune('a'+i)), "Buffer filling", "1792397600000000"))
 	}
-	result, err := parseJournal(strings.NewReader(input.String()), Bookmark{})
+	result, _, err := parseJournal(strings.NewReader(input.String()), Bookmark{})
 	if err != nil || result.CaughtUp || len(result.Records) != maxRecords {
 		t.Fatalf("bad record bound: %d %v %v", len(result.Records), result.CaughtUp, err)
 	}
 	for _, text := range []string{"not json", `{}`, `{"MESSAGE":[10,20]}`, strings.Repeat("a", 130<<10)} {
-		if _, err := parseJournal(strings.NewReader(text), Bookmark{}); err == nil {
+		if _, _, err := parseJournal(strings.NewReader(text), Bookmark{}); err == nil {
 			t.Fatal("malformed/oversize journal accepted")
 		}
 	}
@@ -100,7 +100,7 @@ func TestJournalNonTextualAndLargeMessagesAdvance(t *testing.T) {
 		byteArray("binary", "\xffbad") +
 		`{"__CURSOR":"no-message","_BOOT_ID":"a-boot","__REALTIME_TIMESTAMP":"1792397600000000"}` + "\n" +
 		journalLine(t, "large", strings.Repeat("x", 200<<10), "1792397600000000")
-	result, err := parseJournal(strings.NewReader(input), Bookmark{})
+	result, _, err := parseJournal(strings.NewReader(input), Bookmark{})
 	if err != nil || !result.CaughtUp || len(result.Records) != 4 || result.Bookmark.Cursor != "large" {
 		t.Fatalf("unusual journal entries wedged the cursor: %+v %v", result.Bookmark, err)
 	}
@@ -114,7 +114,7 @@ func TestJournalNullMessageMarksPollIncomplete(t *testing.T) {
 	input := journalLine(t, "before", "Buffer filling", "1792397600000000") +
 		`{"__CURSOR":"too-long","_BOOT_ID":"a-boot","__REALTIME_TIMESTAMP":"1792397601000000","MESSAGE":null}` + "\n" +
 		journalLine(t, "after", "warning: Buffer empty", "1792397602000000")
-	result, err := parseJournal(strings.NewReader(input), Bookmark{})
+	result, _, err := parseJournal(strings.NewReader(input), Bookmark{})
 	if err != nil || !result.CaughtUp || len(result.Records) != 3 || result.Bookmark.Cursor != "after" {
 		t.Fatalf("null MESSAGE wedged the cursor: %+v %v", result, err)
 	}
