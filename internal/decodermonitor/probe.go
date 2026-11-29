@@ -258,20 +258,39 @@ func (p *LocalProbe) Read(ctx context.Context, bookmark Bookmark) (Probe, error)
 }
 
 func (p *LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journalRead, error) {
+	if bookmark.Cursor != "" {
+		if len(bookmark.Cursor) > 4096 || strings.ContainsRune(bookmark.Cursor, 0) {
+			return journalRead{}, fmt.Errorf("invalid saved journal cursor")
+		}
+		return p.journalctl(ctx, bookmark, "--no-tail", "--cursor="+bookmark.Cursor)
+	}
+	since := time.Now().Add(-time.Minute).Unix()
+	result, err := p.journalctl(ctx, bookmark, "--no-tail", "--since=@"+strconv.FormatInt(since, 10))
+	if err != nil || len(result.Records) != 0 {
+		return result, err
+	}
+	// An empty bookmark would let the next read start a minute back and skip
+	// what the unit logged while the watchdog was down. The unit's latest
+	// older entry becomes the overlap instead; it is not processed. A newer
+	// one arrived after the read above and is read by the next poll.
+	latest, err := p.journalctl(ctx, Bookmark{}, "--lines=1")
+	if err != nil {
+		return journalRead{}, err
+	}
+	if len(latest.Records) == 1 && latest.Records[0].TimeUS < since*1e6 {
+		result.Bookmark = latest.Bookmark
+	}
+	return result, nil
+}
+
+// journalctl reads the unit's journal from bookmark at the position args give.
+func (p *LocalProbe) journalctl(ctx context.Context, bookmark Bookmark, position ...string) (journalRead, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Only MESSAGE plus the identity fields journalctl always adds: a large field,
 	// such as a coredump entry about the unit, must not exceed the line limit.
 	// Without --all, a field over 4096 bytes is printed as null.
-	args := []string{"--unit=micrompx.service", "--no-pager", "--quiet", "--output=json", "--output-fields=MESSAGE", "--no-tail"}
-	if bookmark.Cursor != "" {
-		if len(bookmark.Cursor) > 4096 || strings.ContainsRune(bookmark.Cursor, 0) {
-			return journalRead{}, fmt.Errorf("invalid saved journal cursor")
-		}
-		args = append(args, "--cursor="+bookmark.Cursor)
-	} else {
-		args = append(args, "--since=@"+strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10))
-	}
+	args := append([]string{"--unit=micrompx.service", "--no-pager", "--quiet", "--output=json", "--output-fields=MESSAGE"}, position...)
 	cmd := exec.CommandContext(ctx, cmp.Or(p.journalctlPath, "/usr/bin/journalctl"), args...) //nolint:gosec // Private test override; production uses the fixed absolute path.
 	cmd.WaitDelay = time.Second
 	stderr := &boundedBuffer{limit: 8192}

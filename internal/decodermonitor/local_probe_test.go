@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -216,6 +217,57 @@ func TestLocalProbeAcceptsSkippedJournalFiles(t *testing.T) {
 	result, err := p.Read(t.Context(), bookmark)
 	if err != nil || result.JournalErr != nil || !result.Gap || !result.CaughtUp || result.Bookmark.Cursor != "other" {
 		t.Fatalf("skipped damaged file kept a lost overlap from rereading: %+v %v", result, err)
+	}
+}
+
+// Not parallel: a forked fake can briefly inherit another test's store
+// lock before exec on macOS.
+func TestLocalProbeAnchorsAnEmptyRead(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		time   string
+		anchor bool
+	}{
+		{"older_entry", "1792397600000000", true},
+		// Logged after the empty read: the next read must still see it.
+		{"newer_entry", strconv.FormatInt(time.Now().UnixMicro(), 10), false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			latest := journalLine(t, "latest", "Buffer filling", tc.time)
+			p := testLocalProbe(t, `printf '%s\n' "$@" END >> "$0.args"
+case "$*" in
+ *--lines=1*) cat <<'JOURNAL'
+`+latest+`JOURNAL
+  ;;
+esac
+`)
+			result, err := p.Read(t.Context(), Bookmark{})
+			want := Bookmark{}
+			if tc.anchor {
+				record, err := decodeRecord([]byte(latest))
+				if err != nil {
+					t.Fatal(err)
+				}
+				want = Bookmark{Cursor: record.Cursor, Key: record.Key}
+			}
+			if err != nil || result.JournalErr != nil || result.Gap || !result.CaughtUp || len(result.Records) != 0 || result.Bookmark != want {
+				t.Fatalf("empty read anchored at %+v, want %+v: %+v %v", result.Bookmark, want, result, err)
+			}
+			data, err := os.ReadFile(p.journalctlPath + ".args")
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := strings.Split(string(data), "END\n")
+			if len(calls) != 3 {
+				t.Fatalf("expected an empty read followed by the latest entry: %q", calls)
+			}
+			args := strings.Split(strings.TrimSpace(calls[1]), "\n")
+			for _, arg := range []string{"--unit=micrompx.service", "--output=json", "--output-fields=MESSAGE", "--lines=1"} {
+				if !slices.Contains(args, arg) {
+					t.Fatalf("latest entry read omitted %s: %q", arg, args)
+				}
+			}
+		})
 	}
 }
 
