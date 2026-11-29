@@ -287,8 +287,8 @@ func (p *LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journa
 func (p *LocalProbe) journalctl(ctx context.Context, bookmark Bookmark, position ...string) (journalRead, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// Only MESSAGE plus the identity fields journalctl always adds: a large field,
-	// such as a coredump entry about the unit, must not exceed the line limit.
+	// Only MESSAGE plus the identity fields journalctl always adds keeps lines
+	// and batches small and the fingerprint independent of other fields.
 	// Without --all, a field over 4096 bytes is printed as null.
 	args := append([]string{"--unit=micrompx.service", "--no-pager", "--quiet", "--output=json", "--output-fields=MESSAGE"}, position...)
 	cmd := exec.CommandContext(ctx, cmp.Or(p.journalctlPath, "/usr/bin/journalctl"), args...) //nolint:gosec // Private test override; production uses the fixed absolute path.
@@ -558,7 +558,9 @@ func (b *boundedBuffer) firstLine() string {
 	return shortDiagnostic(b.buffer.String())
 }
 
-// shortDiagnostic accepts only local probe diagnostics, never mail/config errors.
+// shortDiagnostic returns the first line, printable and at most 200 bytes.
+// Callers pass only local probe diagnostics; mail and config errors can carry
+// secrets.
 func shortDiagnostic(text string) string {
 	line, _, _ := strings.Cut(text, "\n")
 	line = strings.Map(func(r rune) rune {

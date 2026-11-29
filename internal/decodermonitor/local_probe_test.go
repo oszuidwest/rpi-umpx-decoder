@@ -14,6 +14,9 @@ import (
 	"time"
 )
 
+// Tests that run fakes are mostly not parallel: a forked fake can briefly
+// inherit another test's store lock before exec on macOS.
+
 func fakeCommand(t *testing.T, body string) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -119,8 +122,6 @@ func TestLocalProbeJournalFailuresKeepBookmarkAndPCM(t *testing.T) {
 	}
 }
 
-// Not parallel: a forked fake can briefly inherit another test's store
-// lock before exec on macOS.
 func TestLocalProbeJournalTruncationCancelsReader(t *testing.T) {
 	line := strings.TrimSpace(journalLine(t, "entry", "Buffer filling", "1792397600000000"))
 	p := LocalProbe{journalctlPath: fakeCommand(t, skippedFileNotice+fmt.Sprintf("i=0\nwhile [ \"$i\" -lt %d ]; do\n printf '%%s\\n' '%s'\n i=$((i+1))\ndone\nexec sleep 30\n", maxRecords+1, line))}
@@ -135,8 +136,6 @@ func TestLocalProbeJournalTruncationCancelsReader(t *testing.T) {
 	}
 }
 
-// Not parallel: a forked fake can briefly inherit another test's store
-// lock before exec on macOS.
 func TestLocalProbeJournalGapRereadsSince(t *testing.T) {
 	p := testLocalProbe(t, `printf '%s\n' "$@" END >> "$0.args"
 case "$*" in
@@ -223,8 +222,6 @@ func TestLocalProbeAcceptsSkippedJournalFiles(t *testing.T) {
 	}
 }
 
-// Not parallel: a forked fake can briefly inherit another test's store
-// lock before exec on macOS.
 func TestLocalProbeAnchorsAnEmptyRead(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
@@ -297,8 +294,6 @@ func TestLocalProbeServiceStatusFailure(t *testing.T) {
 	}
 }
 
-// Not parallel: a forked fake can briefly inherit another test's store
-// lock before exec on macOS.
 func TestLocalProbeRequiresSystemJournalFile(t *testing.T) {
 	notDir := filepath.Join(t.TempDir(), "file")
 	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
@@ -338,8 +333,6 @@ func TestLocalProbeRequiresSystemJournalFile(t *testing.T) {
 	}
 }
 
-// Not parallel: a forked fake can briefly inherit another test's store
-// lock before exec on macOS.
 func TestLocalProbeRereadsMachineIDEachPoll(t *testing.T) {
 	p := testLocalProbe(t, "exit 0\n")
 	writeTestFile(t, p.machineIDPath, "")
@@ -359,8 +352,6 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 }
 
-// Not parallel: a forked fake can briefly inherit another test's store
-// lock before exec on macOS.
 func TestCheckJournalRequiresCurrentBoot(t *testing.T) {
 	procRoot := fakeProcRoot(t, fstest.MapFS{
 		"sys/kernel/random/boot_id": {Data: []byte("0f3a2b1c-4d5e-6f70-8192-a3b4c5d6e7f8\n")},
@@ -384,8 +375,6 @@ func TestCheckJournalRequiresCurrentBoot(t *testing.T) {
 	}
 }
 
-// Not parallel: a forked fake can briefly inherit another test's store
-// lock before exec on macOS.
 func TestLocalProbeJournalFailureAfterEOFIsNotAGap(t *testing.T) {
 	p := testLocalProbe(t, `case "$*" in
  *--cursor=*) exit 3 ;;
