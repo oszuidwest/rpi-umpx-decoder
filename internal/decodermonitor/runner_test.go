@@ -170,6 +170,9 @@ func TestReadyRequiresCurrentObservation(t *testing.T) {
 		{"stale", func(s *State) { s.LastObserved = at.Add(-time.Minute) }, false},
 		{"unknown", func(s *State) { s.LastObserved, s.UnknownSince = at, at }, false},
 		{"fresh_mail", func(s *State) { s.LastObserved, s.Outbox = at, []Mail{{ID: 1, Preview: true, Created: at}} }, true},
+		{"stuck_mail", func(s *State) {
+			s.LastObserved, s.Outbox = at, []Mail{{ID: 1, Preview: true, Created: at.Add(-5 * time.Minute)}}
+		}, false},
 	} {
 		if err := store.Update(func(s *State) error { *s = State{Version: 1}; tc.state(s); return nil }); err != nil {
 			t.Fatal(err)
