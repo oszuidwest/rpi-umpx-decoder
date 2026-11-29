@@ -11,10 +11,14 @@ import (
 )
 
 const (
-	maxOutbox       = 128
-	maxMailAttempts = 5
-	maxDeadLetters  = 32
+	maxOutbox           = 128
+	maxMailAttempts     = 5
+	maxDeadLetters      = 32
+	explicitFaultChecks = 2
 )
+
+// freshBaselineReason is routine after every start, reopen or polling gap.
+const freshBaselineReason = "no playback progress yet (fresh baseline)"
 
 var silenceSamples = regexp.MustCompile(`\b(\d+) samples silence played\b`)
 
@@ -61,20 +65,23 @@ type DeadLetter struct {
 // The playback baseline is not persisted: after a restart the first poll is
 // never continuous, so the watchdog starts from a fresh baseline.
 type State struct {
-	Version        int         `json:"version"`
-	Bookmark       Bookmark    `json:"bookmark"`
-	BootID         string      `json:"-"`
-	LastObserved   time.Time   `json:"-"`
-	LastMonotonic  float64     `json:"-"`
-	LastPCM        PCM         `json:"-"`
-	LastPID        int         `json:"-"`
-	Stalled        int         `json:"-"`
-	Recent         []time.Time `json:"recent"`
-	Incident       Incident    `json:"incident"`
-	UnknownSince   time.Time   `json:"-"` // a restart starts a fresh grace period
-	UnknownNoticed bool        `json:"unknown_noticed"`
-	NextID         uint64      `json:"next_id"`
-	Outbox         []Mail      `json:"outbox"`
+	Version         int         `json:"version"`
+	Bookmark        Bookmark    `json:"bookmark"`
+	BootID          string      `json:"-"`
+	LastObserved    time.Time   `json:"-"`
+	LastMonotonic   float64     `json:"-"`
+	LastPCM         PCM         `json:"-"`
+	LastPID         int         `json:"-"`
+	Stalled         int         `json:"-"`
+	ExplicitFaults  int         `json:"-"`
+	NotHealthySince time.Time   `json:"-"`
+	Restarts        []time.Time `json:"-"` // observed decoder restarts within critical_window_seconds
+	Recent          []time.Time `json:"recent"`
+	Incident        Incident    `json:"incident"`
+	UnknownSince    time.Time   `json:"-"` // a restart starts a fresh grace period
+	UnknownNoticed  bool        `json:"unknown_noticed"`
+	NextID          uint64      `json:"next_id"`
+	Outbox          []Mail      `json:"outbox"`
 
 	DeadLetters          []DeadLetter `json:"dead_letters,omitempty"`
 	MailCredentialFailed bool         `json:"mail_credential_failed,omitempty"`
@@ -102,13 +109,13 @@ func (e *Engine) enqueue(s *State, now time.Time, subject, body string, incident
 	return nil
 }
 
-func (e *Engine) unknown(s *State, now time.Time) error {
+func (e *Engine) unknown(s *State, now time.Time, reason string) error {
 	s.Incident.CleanSince = time.Time{}
 	if s.UnknownSince.IsZero() {
 		s.UnknownSince = now
 	}
 	if !s.UnknownNoticed && now.Sub(s.UnknownSince) >= seconds(e.Config.UnknownSeconds) {
-		if err := e.enqueue(s, now, "[UNKNOWN] Decoder monitoring unavailable", "The watchdog cannot currently establish complete, current decoder observations. Check journal access/continuity, playback status, storage and watchdog logs. No audio recovery has been inferred.", 0); err != nil {
+		if err := e.enqueue(s, now, "[UNKNOWN] Decoder monitoring unavailable", "Reason: "+reason+"\n\nThe watchdog cannot currently establish complete, current decoder observations. Check journal access/continuity, playback status, storage and watchdog logs. No audio recovery has been inferred.", 0); err != nil {
 			return err
 		}
 		s.UnknownNoticed = true
@@ -127,9 +134,9 @@ func (e *Engine) MailCheck(s *State, now time.Time) error {
 }
 
 // Failed records uncertainty without clearing an existing decoder incident.
-func (e *Engine) Failed(s *State, now time.Time) error {
+func (e *Engine) Failed(s *State, now time.Time, reason string) error {
 	s.LastObserved = time.Time{}
-	return e.unknown(s, now)
+	return e.unknown(s, now, reason)
 }
 
 func (e *Engine) observed(s *State, now time.Time) error {
@@ -150,21 +157,26 @@ func (e *Engine) Step(s *State, p *Probe, now time.Time) error {
 		s.Incident.CleanSince = time.Time{}
 		s.Stalled = 0
 	}
-	uncertain := p.unverified()
+	e.observeService(s, p, now, continuous)
+	p.Reason = p.unknownReason()
 	for _, record := range p.Records {
-		if strings.Contains(strings.ToLower(record.Message), "suppressed") {
-			uncertain = true
-		}
 		e.record(s, record, now)
 	}
-	progress, fault := e.playback(s, p, continuous)
+	starting := e.starting(s, p, now)
+	progress, fault := e.playback(s, p, continuous, starting)
+	if progress {
+		s.NotHealthySince = time.Time{}
+	}
 	if fault != "" {
 		e.impact(s, now, "critical", fault, false)
 	}
 	// The current read can still report an incident while journal continuity is
 	// uncertain. Neither EOF nor ActiveState alone permits recovery.
-	if uncertain || (!progress && fault == "") {
-		if err := e.unknown(s, now); err != nil {
+	if p.Reason != "" || (!progress && fault == "") {
+		if p.Reason == "" {
+			p.Reason = "playback pointers have not both progressed yet"
+		}
+		if err := e.unknown(s, now, p.Reason); err != nil {
 			return err
 		}
 	} else if err := e.observed(s, now); err != nil {
@@ -172,6 +184,9 @@ func (e *Engine) Step(s *State, p *Probe, now time.Time) error {
 	}
 	s.Bookmark = p.Bookmark
 	s.BootID, s.LastPCM, s.LastPID = p.BootID, p.PCM, p.MainPID
+	if p.Active == "unknown" {
+		s.LastPID = 0 // a failed status read cannot establish a restart baseline
+	}
 	s.LastObserved, s.LastMonotonic = now, p.Monotonic
 	// playback only reports progress without a fault.
 	if err := e.recover(s, now, progress); err != nil {
@@ -194,28 +209,67 @@ func (e *Engine) recover(s *State, now time.Time, playbackOK bool) error {
 	if err := e.enqueue(s, now, "[RECOVERY] Decoder impact observations cleared", body, 0); err != nil {
 		return err
 	}
-	s.Incident, s.Recent = Incident{}, nil
+	s.Incident, s.Recent, s.Restarts = Incident{}, nil, nil
 	return nil
 }
 
-func (e *Engine) playback(s *State, p *Probe, continuous bool) (progress bool, fault string) {
-	if p.Active == "unknown" {
+func (e *Engine) observeService(s *State, p *Probe, now time.Time, continuous bool) {
+	if !continuous || s.BootID != p.BootID {
+		s.ExplicitFaults = 0
+		s.NotHealthySince = time.Time{}
+	}
+	if s.NotHealthySince.IsZero() {
+		s.NotHealthySince = now
+	}
+	if continuous && s.BootID == p.BootID && s.LastPID > 0 && p.Active != "unknown" && p.MainPID != s.LastPID {
+		// A crash loop can reach RUNNING between restarts, so repeated restarts
+		// escalate like repeated buffer starvation.
+		cutoff := now.Add(-seconds(e.Config.CriticalWindowSecs))
+		s.Restarts = append(slices.DeleteFunc(s.Restarts, func(t time.Time) bool { return t.Before(cutoff) }), now)
+		if len(s.Restarts) >= e.Config.CriticalCount {
+			e.impact(s, now, "critical", fmt.Sprintf("decoder service restarting repeatedly (%d restarts within %s, latest MainPID %d → %d)", len(s.Restarts), seconds(e.Config.CriticalWindowSecs), s.LastPID, p.MainPID), false)
+		} else {
+			e.impact(s, now, "warning", fmt.Sprintf("decoder service restarted or stopped (MainPID %d → %d)", s.LastPID, p.MainPID), false)
+		}
+	}
+}
+
+func (e *Engine) starting(s *State, p *Probe, now time.Time) bool {
+	grace := float64(e.Config.StartupGraceSeconds)
+	// /proc/uptime includes suspend time; on a Pi without suspend it agrees
+	// with systemd's CLOCK_MONOTONIC ActiveEnterTimestampMonotonic.
+	age := p.Monotonic - p.ActiveEnterMonotonic
+	// Repeated starts cannot renew grace without observed playback progress.
+	recent := p.ActiveEnterMonotonic > 0 && age >= 0 && age < grace
+	return (p.Active == "activating" || recent) && now.Sub(s.NotHealthySince) < seconds(e.Config.StartupGraceSeconds)
+}
+
+func (e *Engine) playback(s *State, p *Probe, continuous, starting bool) (progress bool, fault string) {
+	switch {
+	case p.Active == "unknown":
+		s.ExplicitFaults = 0
 		return false, ""
-	}
-	if p.Active != "active" || p.MainPID <= 0 {
-		return false, "decoder service is not active"
-	}
-	if p.PCM.State == "unavailable" {
+	case p.Active != "active" || p.MainPID <= 0:
+		fault = "decoder service is not active"
+	case p.PCM.State == "unavailable":
+		s.ExplicitFaults = 0
 		return false, ""
+	case p.PCM.State != "RUNNING":
+		fault = "playback PCM is not running (" + p.PCM.State + ")"
 	}
-	if p.PCM.State != "RUNNING" {
-		return false, "playback PCM is not running (" + p.PCM.State + ")"
+	if fault != "" {
+		// The first explicit fault is unknown; pointer stalls are confirmed below.
+		return false, s.confirmFault(p, fault, starting)
 	}
+	s.ExplicitFaults = 0
 	if p.PCM.Owner != p.MainPID {
 		return false, ""
 	}
 	same := continuous && s.BootID == p.BootID && s.LastPID == p.MainPID && s.LastPCM.Owner == p.PCM.Owner && s.LastPCM.Trigger == p.PCM.Trigger && s.LastPCM.State == "RUNNING" && p.Monotonic > s.LastMonotonic
 	if !same {
+		if p.Reason == "" {
+			p.Reason = freshBaselineReason
+		}
 		s.Stalled = 0
 		return false, ""
 	}
@@ -230,6 +284,27 @@ func (e *Engine) playback(s *State, p *Probe, continuous bool) (progress bool, f
 	}
 	s.Stalled = 0
 	return true, ""
+}
+
+// confirmFault reports an explicit fault only outside the startup grace and
+// once it has been seen on consecutive polls; until then it is named as the
+// reason for being unknown.
+func (s *State) confirmFault(p *Probe, fault string, starting bool) string {
+	if starting {
+		s.ExplicitFaults = 0
+		if p.Reason == "" {
+			p.Reason = "decoder starting (" + fault + ")"
+		}
+		return ""
+	}
+	s.ExplicitFaults = min(s.ExplicitFaults+1, explicitFaultChecks)
+	if s.ExplicitFaults < explicitFaultChecks {
+		if p.Reason == "" {
+			p.Reason = fault + " (awaiting confirmation)"
+		}
+		return ""
+	}
+	return fault
 }
 
 func (e *Engine) record(s *State, record Record, now time.Time) {

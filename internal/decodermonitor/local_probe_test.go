@@ -52,7 +52,7 @@ func testLocalProbe(t *testing.T, journal string) LocalProbe {
 	return LocalProbe{
 		PCMStatus:      "/proc/asound/hifiberry/pcm0p/sub0/status",
 		journalctlPath: fakeCommand(t, journal),
-		systemctlPath:  fakeCommand(t, "printf 'ActiveState=active\\nMainPID=100\\n'\n"),
+		systemctlPath:  fakeCommand(t, "printf 'ActiveState=active\\nMainPID=100\\nActiveEnterTimestampMonotonic=100000000\\n'\n"),
 		procRoot:       testProcRoot(t),
 	}
 }
