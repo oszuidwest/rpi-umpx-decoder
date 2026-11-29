@@ -225,11 +225,13 @@ func (e *deliveryError) Error() string {
 	return fmt.Sprintf("M365 request rejected (HTTP %d)", e.status)
 }
 
-// messageRejected reports whether Graph refused this message itself. Only such
-// mail is dead-lettered. A token rejection and a sendMail 401 or 403 affect
-// every message, so the mail keeps retrying at the head of the queue.
+// messageRejected reports whether Graph refused this message itself: a
+// sendMail 400. Only such mail is dead-lettered. Sender, recipients and
+// credentials are the same for every mail, so a token rejection or any other
+// sendMail status (401, 403, a 404 for a missing sender mailbox) would hit
+// every message and keeps retrying at the head of the queue.
 func (e *deliveryError) messageRejected() bool {
-	return !e.token && (e.status == http.StatusBadRequest || e.status == http.StatusNotFound)
+	return !e.token && e.status == http.StatusBadRequest
 }
 
 // rejected keeps a Retry-After deadline, bounded to 24 hours.

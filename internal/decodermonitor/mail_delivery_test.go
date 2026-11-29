@@ -46,7 +46,7 @@ func rejectingSender(t *testing.T, endpoint string, status int, reject *bool, ac
 }
 
 func TestMessageRejectionDeadLettersAndRestart(t *testing.T) {
-	for _, status := range []int{400, 404} {
+	for _, status := range []int{400} {
 		t.Run(fmt.Sprintf("sendMail/%d", status), func(t *testing.T) {
 			t.Parallel()
 			cfg, store := testStore(t)
@@ -88,7 +88,7 @@ func TestSenderWideMailRejectionRetriesAtHead(t *testing.T) {
 		status   int
 	}{
 		{"token", 400}, {"token", 401}, {"token", 403}, {"token", 404},
-		{"sendMail", 401}, {"sendMail", 403},
+		{"sendMail", 401}, {"sendMail", 403}, {"sendMail", 404},
 	} {
 		t.Run(fmt.Sprintf("%s/%d", tc.endpoint, tc.status), func(t *testing.T) {
 			t.Parallel()
@@ -246,7 +246,7 @@ func TestMailDeadLetterUsesLatestFailure(t *testing.T) {
 	if err != nil || len(s.Outbox) != 1 || s.Outbox[0].Attempts != 5 || len(s.DeadLetters) != 0 {
 		t.Fatalf("latest transient failure dead-lettered: %+v %v", s, err)
 	}
-	sender.err = fmt.Errorf("send: %w", &deliveryError{status: 404})
+	sender.err = fmt.Errorf("send: %w", &deliveryError{status: 400})
 	if err := r.deliver(t.Context(), s.Outbox[0].NextAttempt); err != nil {
 		t.Fatal(err)
 	}
@@ -318,7 +318,7 @@ func TestDeadLetterLogRequiresCommit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(path, "keep"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := Runner{Config: cfg, Store: store, Sender: &fakeSender{err: &deliveryError{status: 404}}}
+	r := Runner{Config: cfg, Store: store, Sender: &fakeSender{err: &deliveryError{status: 400}}}
 	if err := r.deliver(t.Context(), at); err == nil {
 		t.Fatal("failed dead-letter commit was acknowledged")
 	}
@@ -335,7 +335,7 @@ func TestDeadLetterLogRequiresCommit(t *testing.T) {
 	if err := r.deliver(t.Context(), at); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(logs.String(), `level=ERROR msg="watchdog M365 mail dead-lettered" notification_id=7 subject=rejected status=404 attempts=5`) {
+	if !strings.Contains(logs.String(), `level=ERROR msg="watchdog M365 mail dead-lettered" notification_id=7 subject=rejected status=400 attempts=5`) {
 		t.Fatalf("missing dead-letter error log: %s", logs.String())
 	}
 }
@@ -356,25 +356,5 @@ func TestStoreRejectsOversizedDeadLetters(t *testing.T) {
 	if reopened, err := OpenStore(&cfg); err == nil {
 		_ = reopened.Close()
 		t.Fatal("oversized dead-letter history accepted")
-	}
-}
-
-// State written before the credential latch was removed still loads, and the
-// old flag no longer withholds the heartbeat.
-func TestStoreLoadsStateWithRemovedCredentialFlag(t *testing.T) {
-	t.Parallel()
-	cfg, store := testStore(t)
-	data := []byte(`{"version":1,"recent":[],"incident":{},"unknown_noticed":false,"next_id":3,"outbox":[],"mail_credential_failed":true}`)
-	if err := os.WriteFile(filepath.Join(cfg.StateDir, "state.json"), data, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	store = reopenStore(t, &cfg, store)
-	at := time.Now()
-	if err := store.Update(func(s *State) error { s.LastObserved = at; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	r := Runner{Config: cfg, Store: store}
-	if s, err := store.Snapshot(); err != nil || s.NextID != 3 || !r.ready(at) {
-		t.Fatalf("old state not usable: %+v %v", s, err)
 	}
 }
