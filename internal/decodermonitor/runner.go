@@ -22,9 +22,6 @@ type Runner struct {
 	Store  *Store
 	Probe  Prober
 	Sender Sender
-	// HTTPClient sends the heartbeat. Nil builds a 5 s client that never
-	// follows redirects on first use.
-	HTTPClient *http.Client
 
 	blocked    bool   // the last poll could not queue a notification
 	lastReason string // only committed polls; a restart logs the current reason again
@@ -91,12 +88,11 @@ func (r *Runner) queueMailCheck() (retry bool, err error) {
 }
 
 func (r *Runner) poll(ctx context.Context) error {
-	var bookmark Bookmark
-	err := r.Store.View(func(s *State) error { bookmark = s.Bookmark; return nil })
+	state, err := r.Store.Snapshot()
 	if err != nil {
 		return err
 	}
-	probe, probeErr := r.Probe.Read(ctx, bookmark)
+	probe, probeErr := r.Probe.Read(ctx, state.Bookmark)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -147,18 +143,15 @@ func (r *Runner) mailLoop(ctx context.Context) {
 }
 
 func (r *Runner) deliver(ctx context.Context, now time.Time) error {
-	var mail Mail
-	due := false
-	err := r.Store.View(func(s *State) error {
-		i := r.firstDeliverable(s.Outbox)
-		if i >= 0 && !now.Before(s.Outbox[i].NextAttempt) {
-			mail, due = s.Outbox[i], true
-		}
-		return nil
-	})
-	if err != nil || !due {
+	s, err := r.Store.Snapshot()
+	if err != nil {
 		return err
 	}
+	i := r.firstDeliverable(s.Outbox)
+	if i < 0 || now.Before(s.Outbox[i].NextAttempt) {
+		return nil
+	}
+	mail := s.Outbox[i]
 	var sendErr error
 	if mail.Preview {
 		slog.Info("watchdog notification preview (not sent)", "notification_id", mail.ID, "subject", mail.Subject)
@@ -236,17 +229,13 @@ func (r *Runner) ready(now time.Time) bool {
 	if r.blocked {
 		return false // the last poll's observation was not committed
 	}
-	ready := false
-	_ = r.Store.View(func(s *State) error {
-		if s.MailCredentialFailed || !s.observing() || s.LastObserved.IsZero() || now.Sub(s.LastObserved) > 2*seconds(r.Config.PollSeconds) {
-			return nil
-		}
-		// Known decoder faults do not masquerade as a dead monitoring pipeline.
-		i := r.firstDeliverable(s.Outbox)
-		ready = i < 0 || now.Sub(s.Outbox[i].Created) < 5*time.Minute
-		return nil
-	})
-	return ready // a store error withholds the heartbeat
+	s, err := r.Store.Snapshot()
+	if err != nil || s.MailCredentialFailed || !s.observing() || s.LastObserved.IsZero() || now.Sub(s.LastObserved) > 2*seconds(r.Config.PollSeconds) {
+		return false
+	}
+	// Known decoder faults do not masquerade as a dead monitoring pipeline.
+	i := r.firstDeliverable(s.Outbox)
+	return i < 0 || now.Sub(s.Outbox[i].Created) < 5*time.Minute
 }
 
 // firstDeliverable skips real mail kept while send_mail is off: it waits for
@@ -261,16 +250,13 @@ func (r *Runner) ping(ctx context.Context) {
 		slog.Warn("watchdog heartbeat request rejected")
 		return
 	}
-	if r.HTTPClient == nil {
-		r.HTTPClient = newNoRedirectClient(5 * time.Second)
-	}
 	// Administrator-configured HTTPS heartbeat; URL is never logged.
-	response, err := r.HTTPClient.Do(req)
+	response, err := newNoRedirectClient(5 * time.Second).Do(req)
 	if err != nil {
 		slog.Warn("watchdog heartbeat failed")
 		return
 	}
-	defer drainClose(response)
+	drainClose(response)
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		slog.Warn("watchdog heartbeat rejected", "status", response.StatusCode)
 	}

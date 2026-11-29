@@ -162,7 +162,7 @@ func (c *graphSender) SendMail(ctx context.Context, subject, body string) error 
 	if err != nil {
 		return err
 	}
-	defer drainClose(resp)
+	drainClose(resp)
 	if resp.StatusCode != http.StatusAccepted {
 		return rejected(resp, time.Now())
 	}
