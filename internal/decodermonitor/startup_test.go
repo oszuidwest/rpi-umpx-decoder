@@ -334,3 +334,25 @@ func TestEngineRepeatedRestartsEscalateEvenWhenPlaybackStarts(t *testing.T) {
 		t.Fatalf("want one restart warning, then one critical: %q", got)
 	}
 }
+
+func TestEngineRestartsOutsideCriticalWindowStayWarning(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine(func(c *Config) { c.UnknownSeconds = 3600 })
+	cfg := e.Config
+	at := time.Now()
+	pid := 100
+	// One restart every window plus a poll: the incident stays open, but no
+	// two restarts fall inside one critical window.
+	for i := range 3*(cfg.CriticalWindowSecs/cfg.PollSeconds+1) + 1 {
+		now := at.Add(seconds(i * cfg.PollSeconds))
+		if i > 0 && i%(cfg.CriticalWindowSecs/cfg.PollSeconds+1) == 0 {
+			pid++
+		}
+		p := healthyProbe(now, uint64(i)*1920000)
+		p.MainPID, p.PCM.Owner = pid, pid
+		advance(t, &e, &s, p, now)
+	}
+	if pid != 100+3 || s.Incident.Severity != "warning" || len(s.Restarts) != 1 {
+		t.Fatalf("restarts outside the critical window escalated: pid=%d %+v restarts=%v", pid, s.Incident, s.Restarts)
+	}
+}
