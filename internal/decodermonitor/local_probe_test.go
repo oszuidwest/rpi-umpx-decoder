@@ -305,49 +305,68 @@ func TestLocalProbeRejectsUnsafeSkipNotices(t *testing.T) {
 }
 
 func TestLocalProbeAnchorsAnEmptyRead(t *testing.T) {
+	now := strconv.FormatInt(time.Now().UnixMicro(), 10)
 	for _, tc := range []struct {
 		name   string
 		time   string
 		anchor bool
+		// arrives makes the second windowed read return the latest entry.
+		arrives bool
+		calls   int
 	}{
-		{"older_entry", "1792397600000000", true},
-		// Logged after the empty read: the next read must still see it.
-		{"newer_entry", strconv.FormatInt(time.Now().UnixMicro(), 10), false},
+		{"older_entry", "1792397600000000", true, false, 2},
+		// Logged during the empty read: the window is read once more.
+		{"newer_entry", now, false, true, 3},
+		{"newer_entry_not_yet_readable", now, false, false, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			latest := journalLine(t, "latest", "Buffer filling", tc.time)
+			second := ""
+			if tc.arrives {
+				second = latest
+			}
 			p := testLocalProbe(t, `printf '%s\n' "$@" END >> "$0.args"
 case "$*" in
  *--lines=1*) cat <<'JOURNAL'
 `+latest+`JOURNAL
   ;;
+ *) [ "$(grep -c END "$0.args")" -eq 3 ] && cat <<'JOURNAL'
+`+second+`JOURNAL
+  ;;
 esac
+exit 0
 `)
 			result, err := p.Read(t.Context(), Bookmark{})
-			want := Bookmark{}
-			if tc.anchor {
-				record, err := decodeRecord([]byte(latest))
-				if err != nil {
-					t.Fatal(err)
-				}
+			record, decodeErr := decodeRecord([]byte(latest))
+			if decodeErr != nil {
+				t.Fatal(decodeErr)
+			}
+			want, records := Bookmark{}, 0
+			if tc.anchor || tc.arrives {
 				want = Bookmark{Cursor: record.Cursor, Key: record.Key}
 			}
-			if err != nil || result.JournalErr != nil || result.Gap || !result.CaughtUp || len(result.Records) != 0 || result.Bookmark != want {
-				t.Fatalf("empty read anchored at %+v, want %+v: %+v %v", result.Bookmark, want, result, err)
+			if tc.arrives {
+				records = 1
+			}
+			if err != nil || result.JournalErr != nil || result.Gap || !result.CaughtUp || len(result.Records) != records || result.Bookmark != want {
+				t.Fatalf("empty read anchored at %+v with %d records, want %+v with %d: %+v %v", result.Bookmark, len(result.Records), want, records, result, err)
 			}
 			data, err := os.ReadFile(p.journalctlPath + ".args")
 			if err != nil {
 				t.Fatal(err)
 			}
 			calls := strings.Split(string(data), "END\n")
-			if len(calls) != 3 {
-				t.Fatalf("expected an empty read followed by the latest entry: %q", calls)
+			if len(calls) != tc.calls+1 {
+				t.Fatalf("expected %d reads: %q", tc.calls, calls)
 			}
 			args := strings.Split(strings.TrimSpace(calls[1]), "\n")
 			for _, arg := range []string{"--unit=micrompx.service", "--output=json", "--output-fields=MESSAGE", "--lines=1"} {
 				if !slices.Contains(args, arg) {
 					t.Fatalf("latest entry read omitted %s: %q", arg, args)
 				}
+			}
+			if tc.calls == 3 && calls[2] != calls[0] {
+				t.Fatalf("second windowed read differs from the first: %q", calls)
 			}
 		})
 	}

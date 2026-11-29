@@ -291,20 +291,26 @@ func (p *LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journa
 	// second): shorter than the minimum recovery_seconds, so a replayed record
 	// can never belong to an incident that has already recovered.
 	since := time.Now().Add(-time.Minute).Unix() + 1
-	result, err := p.journalctl(ctx, bookmark, "--no-tail", "--since=@"+strconv.FormatInt(since, 10))
+	window := "--since=@" + strconv.FormatInt(since, 10)
+	result, err := p.journalctl(ctx, bookmark, "--no-tail", window)
 	if err != nil || len(result.Records) != 0 {
 		return result, err
 	}
 	// An empty bookmark would let the next read start a minute back and skip
 	// what the unit logged while the watchdog was down. The unit's latest
 	// older entry becomes the overlap instead; it is not processed. A newer
-	// one arrived after the read above and is read by the next poll.
+	// one arrived after the read above, so the same window is read once more
+	// to process it now.
 	latest, err := p.journalctl(ctx, Bookmark{}, "--lines=1")
 	if err != nil {
 		return journalRead{}, err
 	}
-	if len(latest.Records) == 1 && latest.Records[0].TimeUS < since*1e6 {
-		result.Bookmark = latest.Bookmark
+	if len(latest.Records) == 1 {
+		if latest.Records[0].TimeUS < since*1e6 {
+			result.Bookmark = latest.Bookmark
+		} else if again, err := p.journalctl(ctx, bookmark, "--no-tail", window); err != nil || len(again.Records) != 0 {
+			return again, err
+		}
 	}
 	return result, nil
 }
