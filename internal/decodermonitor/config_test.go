@@ -117,3 +117,21 @@ func TestConfigExampleKeepsDefaultsInCode(t *testing.T) {
 		t.Fatalf("example config = %+v, want defaults plus operator fields %+v", cfg, want)
 	}
 }
+
+// Repeated restarts are seen at most once per poll, so a window shorter than
+// (critical_count-1) polls could never escalate them.
+func TestConfigCriticalWindowCoversRestartEscalation(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		content string
+		ok      bool
+	}{
+		{`{"site":"a","critical_count":3,"poll_seconds":10,"critical_window_seconds":20}`, true},
+		{`{"site":"a","critical_count":3,"poll_seconds":10,"critical_window_seconds":19}`, false},
+		{`{"site":"a","critical_count":4,"poll_seconds":60,"unknown_seconds":60,"critical_window_seconds":179}`, false},
+	} {
+		if _, err := LoadConfig(privateConfig(t, tc.content)); (err == nil) != tc.ok {
+			t.Fatalf("%s: error %v, want ok=%v", tc.content, err, tc.ok)
+		}
+	}
+}

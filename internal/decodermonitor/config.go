@@ -91,6 +91,11 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("%s must be between %d and %d", b.name, b.lo, b.hi)
 		}
 	}
+	// At most one restart is seen per poll, so critical_count restarts span
+	// at least (critical_count-1) polls.
+	if c.CriticalWindowSecs < (c.CriticalCount-1)*c.PollSeconds {
+		return fmt.Errorf("critical_window_seconds must be at least (critical_count-1) * poll_seconds")
+	}
 	if c.HeartbeatURL != "" {
 		u, err := url.Parse(c.HeartbeatURL)
 		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Fragment != "" {
