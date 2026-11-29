@@ -3,6 +3,7 @@ package decodermonitor
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -451,11 +452,32 @@ func TestEngineLiveRecordsWithLongPollAreNotRetrospective(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine(func(c *Config) { c.PollSeconds = 60 })
 	at := time.Now()
-	p := healthyProbe(at, 0)
+	advance(t, &e, &s, healthyProbe(at.Add(-time.Minute), 0), at.Add(-time.Minute))
+	p := healthyProbe(at, 1920000)
 	p.Records = []Record{impactRecord(at.Add(-50 * time.Second))}
 	advance(t, &e, &s, p, at)
 	if got := subjects(&s); len(got) != 1 || !strings.HasPrefix(got[0], "[WARNING]") {
 		t.Fatalf("live record from the last poll labelled retrospective: %q", got)
+	}
+}
+
+// A record logged while the watchdog was watching stays live when a journal
+// backlog delays reading it, so a long fault still gets its incident mail.
+func TestEngineBacklogDuringWatchIsLive(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	start := time.Now()
+	advance(t, &e, &s, healthyProbe(start, 0), start)
+	at := start.Add(10 * time.Minute)
+	p := healthyProbe(at, 1920000)
+	p.CaughtUp = false
+	p.Records = []Record{impactRecord(start.Add(10 * time.Second))}
+	advance(t, &e, &s, p, at)
+	if s.Incident.Historical {
+		t.Fatalf("record logged while watching became backfill: %+v", s.Incident)
+	}
+	if got := subjects(&s); !slices.ContainsFunc(got, func(subject string) bool { return strings.HasPrefix(subject, "[WARNING]") }) {
+		t.Fatalf("incident mail held back by the journal backlog: %q", got)
 	}
 }
 

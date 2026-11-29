@@ -93,6 +93,7 @@ type State struct {
 	Recent          []time.Time `json:"recent"`
 	Incident        Incident    `json:"incident"`
 	UnknownSince    time.Time   `json:"-"` // a restart starts a fresh grace period
+	WatchingSince   time.Time   `json:"-"` // first Step of this process; older records are backfill
 	UnknownNoticed  bool        `json:"unknown_noticed"`
 	NextID          uint64      `json:"next_id"`
 	Outbox          []Mail      `json:"outbox"`
@@ -158,6 +159,9 @@ func (e *Engine) observed(s *State, now time.Time) error {
 // Step applies one bounded read without I/O. Store.Update commits the resulting
 // cursor, incident and notifications together.
 func (e *Engine) Step(s *State, p *Probe, now time.Time) error {
+	if s.WatchingSince.IsZero() {
+		s.WatchingSince = now
+	}
 	continuous := !s.LastObserved.IsZero() && now.Sub(s.LastObserved) >= 0 && now.Sub(s.LastObserved) <= 2*seconds(e.Config.PollSeconds)
 	if !continuous {
 		// A restart, a polling gap or Failed starts a fresh session. Its
@@ -323,9 +327,10 @@ func (e *Engine) record(s *State, record Record, now time.Time) {
 		return
 	}
 	eventTime := time.UnixMicro(record.TimeUS)
-	// A replay/backfill records what happened, not a claim of a live outage.
-	// Live records can be up to one poll old, plus slack for a late poll.
-	historical := now.Sub(eventTime) > max(30*time.Second, 2*seconds(e.Config.PollSeconds)) || eventTime.After(now.Add(2*time.Second))
+	// A record from before this process started watching is backfill: it says
+	// what happened, not that an outage is live. A record logged while
+	// watching is live even if a backlog delays reading it.
+	historical := eventTime.Before(s.WatchingSince) || eventTime.After(now.Add(2*time.Second))
 	e.impact(s, eventTime, "warning", "decoder reported buffer starvation or inserted silence", historical)
 	if s.Incident.Records == 0 {
 		s.Incident.FirstJournalCursor = record.Cursor
