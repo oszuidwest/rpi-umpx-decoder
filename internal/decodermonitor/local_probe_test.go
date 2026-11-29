@@ -88,6 +88,7 @@ func TestLocalProbeJournalFailuresKeepBookmarkAndPCM(t *testing.T) {
 	for _, tc := range []struct{ name, script, diagnostic string }{
 		{"stderr", "printf 'warning\\033[0m\\t: damaged journal\\nsecond line\\n' >&2\n", "journal reader reported a diagnostic: warning[0m: damaged journal"},
 		{"exit", "exit 7\n", "journal reader failed: exit status 7"},
+		{"exit_stderr", "echo 'No journal files were opened due to insufficient permissions.' >&2\nexit 1\n", "journal reader failed: exit status 1: No journal files were opened due to insufficient permissions."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -185,9 +186,10 @@ esac
 }
 
 func TestLocalProbeServiceStatusFailure(t *testing.T) {
-	for _, tc := range []struct{ name, script string }{
-		{"exit", "exit 7\n"},
-		{"timeout", "exec sleep 30\n"},
+	for _, tc := range []struct{ name, script, want string }{
+		{"exit", "exit 7\n", "read decoder service status: exit status 7"},
+		{"exit_stderr", "echo 'Failed to connect to bus: No such file or directory' >&2\nexit 1\n", "read decoder service status: exit status 1: Failed to connect to bus: No such file or directory"},
+		{"timeout", "exec sleep 30\n", "read decoder service status: signal: killed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -196,8 +198,8 @@ func TestLocalProbeServiceStatusFailure(t *testing.T) {
 			ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 			defer cancel()
 			result, err := p.Read(ctx, Bookmark{})
-			if err != nil || result.StatusErr == nil || result.Active != "unknown" || result.MainPID != 0 {
-				t.Fatalf("failed service status was trusted: %+v %v", result, err)
+			if err != nil || fmt.Sprint(result.StatusErr) != tc.want || result.Active != "unknown" || result.MainPID != 0 {
+				t.Fatalf("failed service status was trusted or not reported as %q: %+v %v", tc.want, result, err)
 			}
 			if ctx.Err() != nil || result.JournalErr != nil || !result.CaughtUp || result.PCM.State != "RUNNING" {
 				t.Fatalf("service failure blocked journal/PCM observations: %+v %v", result, ctx.Err())
@@ -280,6 +282,7 @@ func TestCheckJournalRequiresCurrentBoot(t *testing.T) {
 		{"older", "echo ' 0 ffffffffffffffffffffffffffffffff Sun 2026-11-01 20:00:00 CET-Sun 2026-11-01 22:00:00 CET'\n", "no journal for the current boot"},
 		{"empty", "exit 0\n", "no journal for the current boot"},
 		{"failed", "exit 1\n", "list journal boots: exit status 1"},
+		{"failed_stderr", "echo 'No journal files were opened due to insufficient permissions.' >&2\nexit 1\n", "list journal boots: exit status 1: No journal files were opened due to insufficient permissions."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			p := LocalProbe{journalctlPath: fakeCommand(t, `[ "$*" = "--list-boots --quiet" ] || exit 9

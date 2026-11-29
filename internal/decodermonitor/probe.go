@@ -199,7 +199,7 @@ func (p *LocalProbe) CheckJournal(ctx context.Context) error {
 	cmd.WaitDelay = time.Second
 	output, err := cmd.Output()
 	if err != nil {
-		return fmt.Errorf("list journal boots: %w", err)
+		return withStderr(fmt.Errorf("list journal boots: %w", err), exitStderr(err))
 	}
 	if bootID == "" || !slices.Contains(strings.Fields(string(output)), bootID) {
 		return errors.New("no journal for the current boot")
@@ -293,7 +293,7 @@ func (p *LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journa
 	// After EOF, including a gap found there, a failed exit means the output
 	// may be incomplete, so it is not taken as a missing overlap.
 	if eof && waitErr != nil {
-		return journalRead{}, fmt.Errorf("journal reader failed: %w", waitErr)
+		return journalRead{}, withStderr(fmt.Errorf("journal reader failed: %w", waitErr), stderr.buffer.String())
 	}
 	if stderr.Len() != 0 {
 		// Includes permission/corruption warnings even if journalctl exits zero.
@@ -397,7 +397,7 @@ func (p *LocalProbe) serviceStatus(ctx context.Context) (active string, pid int,
 	cmd.WaitDelay = time.Second
 	output, err := cmd.Output()
 	if err != nil {
-		return "", 0, 0, fmt.Errorf("read decoder service status: %w", err)
+		return "", 0, 0, withStderr(fmt.Errorf("read decoder service status: %w", err), exitStderr(err))
 	}
 	return parseServiceStatus(string(output))
 }
@@ -475,6 +475,25 @@ func parseFields(text, separator string) map[string]string {
 		}
 	}
 	return values
+}
+
+// exitStderr returns what a command run by Output wrote to stderr before it
+// failed.
+func exitStderr(err error) string {
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) {
+		return string(exitErr.Stderr)
+	}
+	return ""
+}
+
+// withStderr appends the first stderr line, which names the cause, such as
+// missing journal permissions.
+func withStderr(err error, stderr string) error {
+	if line := shortDiagnostic(stderr); line != "" {
+		return fmt.Errorf("%w: %s", err, line)
+	}
+	return err
 }
 
 // boundedBuffer keeps the first limit bytes of subprocess output and discards
