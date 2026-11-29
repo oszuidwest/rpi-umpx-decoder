@@ -317,6 +317,10 @@ func (p *LocalProbe) journalctl(ctx context.Context, bookmark Bookmark, position
 	if eof && waitErr != nil {
 		return journalRead{}, withStderr(fmt.Errorf("journal reader failed: %w", waitErr), stderr.buffer.String())
 	}
+	if stderr.truncated {
+		// The dropped part could hold a failure after a run of skip notices.
+		return journalRead{}, fmt.Errorf("journal reader diagnostics exceed %d bytes: %s", stderr.limit, stderr.firstLine())
+	}
 	if stderr.Len() != 0 {
 		// Any other diagnostic, such as a permission warning, fails the read
 		// even if journalctl exits zero.
@@ -338,7 +342,9 @@ func (p *LocalProbe) journalctl(ctx context.Context, bookmark Bookmark, position
 // monitoring unknown until the file is removed.
 func unskippedDiagnostic(stderr string) string {
 	for line := range strings.SplitSeq(strings.TrimSuffix(stderr, "\n"), "\n") {
-		if !strings.HasSuffix(line, "ignoring file.") {
+		// Only archived files may be skipped: without the active system.journal
+		// the newest records are missing.
+		if !strings.HasSuffix(line, "ignoring file.") || strings.Contains(line, "/system.journal ") {
 			return cmp.Or(line, "empty line")
 		}
 	}
@@ -542,14 +548,17 @@ func withStderr(err error, stderr string) error {
 // boundedBuffer keeps the first limit bytes of subprocess output and discards
 // the rest, so a large write still shows that output was produced.
 type boundedBuffer struct {
-	buffer bytes.Buffer
-	limit  int
+	buffer    bytes.Buffer
+	limit     int
+	truncated bool // output beyond limit was dropped
 }
 
 func (b *boundedBuffer) Len() int { return b.buffer.Len() }
 
 func (b *boundedBuffer) Write(data []byte) (int, error) {
-	b.buffer.Write(data[:min(len(data), b.limit-b.Len())])
+	keep := min(len(data), b.limit-b.Len())
+	b.truncated = b.truncated || keep < len(data)
+	b.buffer.Write(data[:keep])
 	return len(data), nil
 }
 

@@ -222,6 +222,23 @@ func TestLocalProbeAcceptsSkippedJournalFiles(t *testing.T) {
 	}
 }
 
+// Without the active system.journal the newest records are missing, and
+// output past the stderr limit could hide a failure, so both fail the read.
+func TestLocalProbeRejectsUnsafeSkipNotices(t *testing.T) {
+	for _, tc := range []struct{ name, stderr, want string }{
+		{"active_file", "echo 'Journal file /var/log/journal/m/system.journal is truncated, ignoring file.' >&2\n", "system.journal is truncated"},
+		{"truncated_stderr", "i=0\nwhile [ \"$i\" -lt 200 ]; do echo 'Journal file /var/log/journal/m/system@a.journal~ is truncated, ignoring file.' >&2; i=$((i+1)); done\necho 'Permission denied' >&2\n", "diagnostics exceed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := testLocalProbe(t, tc.stderr+"cat <<'JOURNAL'\n"+journalLine(t, "next", "new entry", "1792397610000000")+"JOURNAL\n")
+			result, err := p.Read(t.Context(), Bookmark{})
+			if err != nil || result.JournalErr == nil || !strings.Contains(result.JournalErr.Error(), tc.want) {
+				t.Fatalf("unsafe skip notice accepted: %+v %v", result.JournalErr, err)
+			}
+		})
+	}
+}
+
 func TestLocalProbeAnchorsAnEmptyRead(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
