@@ -127,27 +127,6 @@ func TestStoreReplacesInterruptedTransaction(t *testing.T) {
 	}
 }
 
-func TestStoreSnapshotIsIsolatedFromCommittedState(t *testing.T) {
-	t.Parallel()
-	_, store := testStore(t)
-	if err := store.Update(func(s *State) error { s.Outbox = []Mail{{ID: 1}}; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	snapshot, err := store.Snapshot()
-	if err != nil {
-		t.Fatal(err)
-	}
-	snapshot.Outbox[0].ID = 99
-	sentinel := errors.New("abort")
-	if err := store.Update(func(s *State) error { s.Outbox[0].Attempts = 5; return sentinel }); !errors.Is(err, sentinel) {
-		t.Fatal(err)
-	}
-	s, err := store.Snapshot()
-	if err != nil || s.Outbox[0].ID != 1 || s.Outbox[0].Attempts != 0 {
-		t.Fatalf("committed state was mutated outside a commit: %+v %v", s.Outbox, err)
-	}
-}
-
 func TestStoreSkipsUnchangedStateAndKeepsBaselineInMemory(t *testing.T) {
 	t.Parallel()
 	cfg, store := testStore(t)
@@ -339,25 +318,48 @@ func checkIncidentCursorNotice(t *testing.T, s *State, cursor, hint string) {
 	}
 }
 
-func TestStoreRejectedChangeCannotAlterCommittedRestarts(t *testing.T) {
-	t.Parallel()
-	_, store := testStore(t)
-	at := time.Now()
-	if err := store.Update(func(s *State) error { s.Restarts = []time.Time{at, at.Add(time.Second)}; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	// Engine.observeService prunes the slice in place before a later error
-	// (for example a full outbox) rejects the whole transition.
-	sentinel := errors.New("outbox full")
-	if err := store.Update(func(s *State) error {
-		s.Restarts = append(s.Restarts[:0], at.Add(time.Hour))
-		return sentinel
-	}); !errors.Is(err, sentinel) {
-		t.Fatal(err)
-	}
-	s, err := store.Snapshot()
-	if err != nil || len(s.Restarts) != 2 || !s.Restarts[0].Equal(at) {
-		t.Fatalf("rejected transition altered committed restarts: %v %v", s.Restarts, err)
+// Every slice is cloned: neither a caller's snapshot nor a change that
+// edits in place and is then refused (for example by a full outbox) may alter
+// the committed state.
+func TestStoreIsolatesCommittedSlices(t *testing.T) {
+	at := time.Date(2026, 11, 29, 8, 0, 0, 0, time.UTC)
+	later := at.Add(time.Hour)
+	for _, tc := range []struct {
+		name string
+		edit func(*State)
+	}{
+		{"recent", func(s *State) { s.Recent[0] = later }},
+		{"outbox", func(s *State) { s.Outbox[0].Attempts = 5 }},
+		{"dead_letters", func(s *State) { s.DeadLetters[0].Attempts = 99 }},
+		// Engine.observeService prunes restarts in place.
+		{"restarts", func(s *State) { s.Restarts = append(s.Restarts[:0], later) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, store := testStore(t)
+			seed := func(s *State) {
+				s.NextID, s.Recent, s.Restarts = 2, []time.Time{at}, []time.Time{at}
+				s.Outbox = []Mail{{ID: 1, Created: at}}
+				s.DeadLetters = []DeadLetter{{Mail: Mail{ID: 2, Attempts: 5}, Status: 400, Failed: at}}
+			}
+			if err := store.Update(func(s *State) error { seed(s); return nil }); err != nil {
+				t.Fatal(err)
+			}
+			snapshot, err := store.Snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			tc.edit(&snapshot)
+			sentinel := errors.New("refused")
+			if err := store.Update(func(s *State) error { tc.edit(s); return sentinel }); !errors.Is(err, sentinel) {
+				t.Fatal(err)
+			}
+			want := State{Version: 1}
+			seed(&want)
+			if got, err := store.Snapshot(); err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("committed state was altered outside a commit:\n got %+v\nwant %+v %v", got, want, err)
+			}
+		})
 	}
 }
 

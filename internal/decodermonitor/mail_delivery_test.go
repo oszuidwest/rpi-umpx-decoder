@@ -258,7 +258,7 @@ func TestMailDeadLetterUsesLatestFailure(t *testing.T) {
 	}
 }
 
-func TestDeadLetterBoundAndSnapshotIsolation(t *testing.T) {
+func TestDeadLetterBound(t *testing.T) {
 	t.Parallel()
 	cfg, store := testStore(t)
 	cfg.SendMail = true
@@ -285,18 +285,6 @@ func TestDeadLetterBoundAndSnapshotIsolation(t *testing.T) {
 		if d.ID != uint64(i+3) {
 			t.Fatalf("oldest dead letters were not dropped: %+v", s.DeadLetters)
 		}
-	}
-	s.DeadLetters[0].Subject = "outside mutation"
-	sentinel := errors.New("abort")
-	if err := store.Update(func(s *State) error {
-		s.DeadLetters[0].Attempts = 99
-		return sentinel
-	}); !errors.Is(err, sentinel) {
-		t.Fatal(err)
-	}
-	s, err = store.Snapshot()
-	if err != nil || s.DeadLetters[0].Subject != "" || s.DeadLetters[0].Attempts != 5 {
-		t.Fatalf("dead letters mutated outside a commit: %+v %v", s.DeadLetters, err)
 	}
 }
 
