@@ -10,7 +10,7 @@ import (
 func privateConfig(t *testing.T, content string) string {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "config.json")
-	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil { //nolint:gosec // path is inside t.TempDir()
 		t.Fatal(err)
 	}
 	return path
