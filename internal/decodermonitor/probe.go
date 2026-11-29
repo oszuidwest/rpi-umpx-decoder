@@ -133,44 +133,28 @@ type Prober interface {
 type LocalProbe struct {
 	PCMStatus string
 
-	machineID    string
-	machineIDErr error
-
-	// Empty paths use /usr/bin/journalctl, /usr/bin/systemctl and /proc.
+	// Empty paths use /usr/bin/journalctl, /usr/bin/systemctl, /proc and
+	// /etc/machine-id.
 	journalctlPath string
 	systemctlPath  string
 	procRoot       string
+	machineIDPath  string
 	journalDirs    []string // nil uses the persistent and volatile journal directories
 }
 
 var machineIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// NewLocalProbe reads /etc/machine-id once; an unreadable ID is reported as a
-// journal failure by every Read.
-func NewLocalProbe(pcmStatus string) *LocalProbe {
-	p := &LocalProbe{PCMStatus: pcmStatus}
-	data, err := os.ReadFile("/etc/machine-id")
-	id := strings.TrimSpace(string(data))
-	switch {
-	case err != nil:
-		p.machineIDErr = fmt.Errorf("read machine ID: %w", err)
-	case !machineIDPattern.MatchString(id):
-		p.machineIDErr = errors.New("invalid machine ID")
-	default:
-		p.machineID = id
-	}
-	return p
-}
-
 // systemJournal fails when journald keeps no system journal file. journalctl
 // then prints nothing and exits zero even though no records can arrive, for
 // example with Storage=none.
 func (p *LocalProbe) systemJournal() error {
-	if p.machineIDErr != nil {
-		return p.machineIDErr
+	data, err := os.ReadFile(cmp.Or(p.machineIDPath, "/etc/machine-id"))
+	if err != nil {
+		return fmt.Errorf("read machine ID: %w", err)
 	}
-	if p.machineID == "" {
-		return errors.New("machine ID unavailable")
+	machineID := strings.TrimSpace(string(data))
+	if !machineIDPattern.MatchString(machineID) {
+		return errors.New("invalid machine ID")
 	}
 	dirs := p.journalDirs
 	if dirs == nil {
@@ -178,7 +162,7 @@ func (p *LocalProbe) systemJournal() error {
 	}
 	found := false
 	for _, dir := range dirs {
-		_, err := os.Stat(filepath.Join(dir, p.machineID, "system.journal"))
+		_, err := os.Stat(filepath.Join(dir, machineID, "system.journal")) //nolint:gosec // machineID is checked to be 32 hex digits.
 		switch {
 		case err == nil:
 			found = true

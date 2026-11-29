@@ -51,27 +51,33 @@ func testProcRoot(t *testing.T) string {
 }
 
 // testJournalDirs returns a missing persistent and a volatile journal
-// directory that holds a system journal file for testMachineID.
-func testJournalDirs(t *testing.T) []string {
+// directory that holds a system journal file for testMachineID, and a
+// machine ID file.
+func testJournalDirs(t *testing.T) (dirs []string, machineIDPath string) {
 	t.Helper()
 	dir := t.TempDir()
+	machineIDPath = filepath.Join(dir, "machine-id")
+	if err := os.WriteFile(machineIDPath, []byte(testMachineID+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.MkdirAll(filepath.Join(dir, "run", testMachineID), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(dir, "run", testMachineID, "system.journal"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	return []string{filepath.Join(dir, "var"), filepath.Join(dir, "run")}
+	return []string{filepath.Join(dir, "var"), filepath.Join(dir, "run")}, machineIDPath
 }
 
 const testMachineID = "0123456789abcdef0123456789abcdef"
 
 func testLocalProbe(t *testing.T, journal string) LocalProbe {
 	t.Helper()
+	dirs, machineIDPath := testJournalDirs(t)
 	return LocalProbe{
 		PCMStatus:      "/proc/asound/hifiberry/pcm0p/sub0/status",
-		machineID:      testMachineID,
-		journalDirs:    testJournalDirs(t),
+		machineIDPath:  machineIDPath,
+		journalDirs:    dirs,
 		journalctlPath: fakeCommand(t, journal),
 		systemctlPath:  fakeCommand(t, "printf 'ActiveState=active\\nMainPID=100\\nActiveEnterTimestampMonotonic=100000000\\n'\n"),
 		procRoot:       testProcRoot(t),
@@ -214,7 +220,8 @@ func TestLocalProbeRequiresSystemJournalFile(t *testing.T) {
 	}{
 		{"none", func(p *LocalProbe) { p.journalDirs = []string{t.TempDir(), t.TempDir()} }, "no system journal file"},
 		{"stat_error", func(p *LocalProbe) { p.journalDirs = append(p.journalDirs, notDir) }, "check system journal file: "},
-		{"machine_id_unavailable", func(p *LocalProbe) { p.machineID = "" }, "machine ID unavailable"},
+		{"machine_id_missing", func(p *LocalProbe) { p.machineIDPath += ".missing" }, "read machine ID: "},
+		{"machine_id_invalid", func(p *LocalProbe) { writeTestFile(t, p.machineIDPath, "not-a-machine-id\n") }, "invalid machine ID"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			// journalctl exits zero without output, as with Storage=none.
@@ -232,6 +239,27 @@ func TestLocalProbeRequiresSystemJournalFile(t *testing.T) {
 	p := testLocalProbe(t, "exit 0\n")
 	if result, err := p.Read(t.Context(), Bookmark{}); err != nil || result.JournalErr != nil || !result.CaughtUp {
 		t.Fatalf("volatile system journal not accepted: %+v %v", result, err)
+	}
+}
+
+// Not parallel: a forked fake can briefly inherit another test's store
+// lock before exec on macOS.
+func TestLocalProbeRereadsMachineIDEachPoll(t *testing.T) {
+	p := testLocalProbe(t, "exit 0\n")
+	writeTestFile(t, p.machineIDPath, "")
+	if result, err := p.Read(t.Context(), Bookmark{}); err != nil || fmt.Sprint(result.JournalErr) != "invalid machine ID" {
+		t.Fatalf("empty machine ID accepted: %+v %v", result.JournalErr, err)
+	}
+	writeTestFile(t, p.machineIDPath, testMachineID+"\n")
+	if result, err := p.Read(t.Context(), Bookmark{}); err != nil || result.JournalErr != nil || !result.CaughtUp {
+		t.Fatalf("machine ID written after start was not picked up: %+v %v", result.JournalErr, err)
+	}
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
 	}
 }
 

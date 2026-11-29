@@ -76,7 +76,7 @@ func run(ctx context.Context, args []string, output, diagnostics io.Writer, chec
 			slog.Error("close watchdog state", "error", err)
 		}
 	}()
-	runner := decodermonitor.Runner{Config: cfg, Store: store, Probe: decodermonitor.NewLocalProbe(cfg.PCMStatus), Sender: sender}
+	runner := decodermonitor.Runner{Config: cfg, Store: store, Probe: &decodermonitor.LocalProbe{PCMStatus: cfg.PCMStatus}, Sender: sender}
 	if err := runner.Run(ctx); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return 0
