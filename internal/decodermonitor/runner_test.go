@@ -31,6 +31,7 @@ func TestMailFailureRetryAndRestart(t *testing.T) {
 	at := time.Now()
 	if err := store.Update(func(s *State) error {
 		s.Outbox = []Mail{{ID: 1, Subject: "queued", Created: at.Add(-time.Hour)}}
+		s.NextID = 100
 		return nil
 	}); err != nil {
 		t.Fatal(err)

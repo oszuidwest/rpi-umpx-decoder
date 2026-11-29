@@ -184,6 +184,7 @@ func TestRetryAfterPersistsAcrossRestart(t *testing.T) {
 			cfg.SendMail = true
 			if err := store.Update(func(s *State) error {
 				s.Outbox = []Mail{{ID: 1, Created: at, Subject: "Test", Body: "Body"}}
+				s.NextID = 100
 				return nil
 			}); err != nil {
 				t.Fatal(err)

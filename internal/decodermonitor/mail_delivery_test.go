@@ -55,6 +55,7 @@ func TestMessageRejectionDeadLettersAndRestart(t *testing.T) {
 			mail := Mail{ID: 1, Subject: "rejected", Body: "incident details", IncidentID: 7, Created: at}
 			if err := store.Update(func(s *State) error {
 				s.Outbox = []Mail{mail, {ID: 2, Subject: "next", Created: at}}
+				s.NextID = 100
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -98,6 +99,7 @@ func TestSenderWideMailRejectionRetriesAtHead(t *testing.T) {
 			created := at
 			if err := store.Update(func(s *State) error {
 				s.Outbox = []Mail{{ID: 1, Subject: "first", Created: at}, {ID: 2, Subject: "next", Created: at}}
+				s.NextID = 100
 				return nil
 			}); err != nil {
 				t.Fatal(err)
@@ -306,6 +308,7 @@ func TestDeadLetterLogRequiresCommit(t *testing.T) {
 	at := time.Now()
 	if err := store.Update(func(s *State) error {
 		s.Outbox = []Mail{{ID: 7, Subject: "rejected", Attempts: 4, Created: at}}
+		s.NextID = 100
 		return nil
 	}); err != nil {
 		t.Fatal(err)

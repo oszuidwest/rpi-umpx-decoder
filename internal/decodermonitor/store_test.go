@@ -53,6 +53,7 @@ func TestStoreAtomicStateAndRestart(t *testing.T) {
 		s.Bookmark = Bookmark{Cursor: "saved", Key: "proof"}
 		s.Incident = Incident{ID: 1, Severity: "critical"}
 		s.Outbox = []Mail{{ID: 2, Subject: "pending", Created: at}}
+		s.NextID = 100
 		return nil
 	}); err != nil {
 		t.Fatal(err)
@@ -390,5 +391,61 @@ func TestStoreLoadsParkedMailAndPreviews(t *testing.T) {
 		if (err == nil) != tc.ok {
 			t.Fatalf("outbox of %d mails: load error %v, want ok=%v", tc.mails, err, tc.ok)
 		}
+	}
+}
+
+// A hand-edited state that would crash the mail worker or make delivery
+// delete the wrong mail is refused like a corrupt file.
+func TestStoreRejectsInconsistentState(t *testing.T) {
+	for _, tc := range []struct {
+		name, reason string
+		change       func(*State)
+	}{
+		{"valid", "", func(*State) {}},
+		{"negative_attempts", "mail 2 has negative attempts", func(s *State) { s.Outbox[0].Attempts = -3 }},
+		{"negative_dead_letter_attempts", "mail 1 has negative attempts", func(s *State) { s.DeadLetters[0].Attempts = -1 }},
+		{"duplicate_outbox_id", "outbox mail id 2 appears twice", func(s *State) { s.Outbox[1].ID = 2 }},
+		{"next_id_below_mail", "next_id 2 is below mail id 3", func(s *State) { s.NextID = 2 }},
+		{"next_id_below_dead_letter", "next_id 0 is below mail id 1", func(s *State) { s.NextID, s.Outbox, s.Incident = 0, nil, Incident{} }},
+		{"next_id_below_incident", "next_id 3 is below incident id 4", func(s *State) { s.Incident.ID = 4 }},
+		{"version", "unsupported version 2", func(s *State) { s.Version = 2 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			cfg, store := testStore(t)
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+			s := State{Version: 1, NextID: 3, Incident: Incident{ID: 1},
+				Outbox:      []Mail{{ID: 2}, {ID: 3}},
+				DeadLetters: []DeadLetter{{Mail: Mail{ID: 1, Attempts: 5}, Status: 400}}}
+			tc.change(&s)
+			data, err := json.Marshal(s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(cfg.StateDir, "state.json")
+			if err := os.WriteFile(path, data, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := OpenStore(&cfg)
+			if err == nil {
+				_ = reopened.Close()
+			}
+			if tc.reason == "" {
+				if err != nil {
+					t.Fatalf("consistent state refused: %v", err)
+				}
+				return
+			}
+			if err == nil {
+				t.Fatal("inconsistent state accepted")
+			}
+			for _, want := range []string{path, tc.reason, "move the file aside to start fresh"} {
+				if !strings.Contains(err.Error(), want) {
+					t.Fatalf("error %q does not name %q", err, want)
+				}
+			}
+		})
 	}
 }
