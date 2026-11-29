@@ -2,6 +2,7 @@ package decodermonitor
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -89,6 +90,21 @@ func TestJournalOverlapIsNotChargedToBatchBudget(t *testing.T) {
 	result, eof, err := parseJournal(strings.NewReader(overlap+next), Bookmark{Cursor: record.Cursor, Key: record.Key})
 	if err != nil || !eof || !result.CaughtUp || result.Gap || len(result.Records) != 1 || result.Bookmark.Cursor != "next" {
 		t.Fatalf("large overlap entry blocked the next record: records=%d caught_up=%v bookmark=%v err=%v", len(result.Records), result.CaughtUp, result.Bookmark.Cursor, err)
+	}
+}
+
+// A bad line past the batch budget waits for the next poll instead of
+// discarding the full batch before it.
+func TestJournalBadLinePastBudgetKeepsTheBatch(t *testing.T) {
+	t.Parallel()
+	var input strings.Builder
+	for i := range maxRecords {
+		input.WriteString(journalLine(t, fmt.Sprintf("c%d", i), "Buffer filling", "1792397600000000"))
+	}
+	input.WriteString("not json\n")
+	result, eof, err := parseJournal(strings.NewReader(input.String()), Bookmark{})
+	if err != nil || eof || result.CaughtUp || len(result.Records) != maxRecords || result.Bookmark.Cursor != fmt.Sprintf("c%d", maxRecords-1) {
+		t.Fatalf("full batch lost to a line past the budget: records=%d eof=%v bookmark=%v err=%v", len(result.Records), eof, result.Bookmark.Cursor, err)
 	}
 }
 
