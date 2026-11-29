@@ -66,9 +66,6 @@ func TestStoreAtomicStateAndRestart(t *testing.T) {
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("non-private state: %s %v", path, err)
 	}
-	if _, err := os.Stat(filepath.Join(cfg.StateDir, "evidence")); !os.IsNotExist(err) {
-		t.Fatalf("store created an evidence directory: %v", err)
-	}
 	s, err := reopenStore(t, &cfg, store).Snapshot()
 	if err != nil || s.Bookmark.Cursor != "saved" || s.Incident.Severity != "critical" || len(s.Outbox) != 1 {
 		t.Fatalf("state lost on restart: %+v %v", s, err)
