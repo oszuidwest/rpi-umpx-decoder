@@ -26,17 +26,8 @@ type Runner struct {
 	// follows redirects on first use.
 	HTTPClient *http.Client
 
-	engine     *Engine // built from Config on first use; Config is fixed from then on
-	blocked    bool    // the last poll could not queue a notification
-	lastReason string  // only committed polls; a restart logs the current reason again
-}
-
-// engineFor returns the Runner's Engine, building it on first use.
-func (r *Runner) engineFor() *Engine {
-	if r.engine == nil {
-		r.engine = &Engine{Config: r.Config}
-	}
-	return r.engine
+	blocked    bool   // the last poll could not queue a notification
+	lastReason string // only committed polls; a restart logs the current reason again
 }
 
 // Run owns and joins its worker. Errors stop only the watchdog, never MicroMPX.
@@ -91,7 +82,7 @@ func (r *Runner) Run(ctx context.Context) error {
 // queueMailCheck reports whether the start-up mail check must be retried
 // because the outbox is full.
 func (r *Runner) queueMailCheck() (retry bool, err error) {
-	engine := r.engineFor()
+	engine := Engine{Config: r.Config}
 	err = r.Store.Update(func(s *State) error { return engine.MailCheck(s, time.Now()) })
 	if errors.Is(err, errOutboxFull) {
 		return true, nil
@@ -110,7 +101,7 @@ func (r *Runner) poll(ctx context.Context) error {
 		return ctx.Err()
 	}
 	now := time.Now()
-	engine := r.engineFor()
+	engine := Engine{Config: r.Config}
 	// Diagnostics follow a committed transition, so a poll rejected by a full
 	// outbox neither repeats nor loses them.
 	if probeErr != nil {
