@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -140,6 +141,8 @@ type LocalProbe struct {
 	procRoot       string
 	machineIDPath  string
 	journalDirs    []string // nil uses the persistent and volatile journal directories
+
+	skippedFile string // last logged notice of a damaged journal file journalctl skipped
 }
 
 var machineIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
@@ -296,10 +299,31 @@ func (p *LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journa
 		return journalRead{}, withStderr(fmt.Errorf("journal reader failed: %w", waitErr), stderr.buffer.String())
 	}
 	if stderr.Len() != 0 {
-		// Includes permission/corruption warnings even if journalctl exits zero.
-		return journalRead{}, fmt.Errorf("journal reader reported a diagnostic: %s", stderr.firstLine())
+		// Any other diagnostic, such as a permission warning, fails the read
+		// even if journalctl exits zero.
+		if other := unskippedDiagnostic(stderr.buffer.String()); other != "" {
+			return journalRead{}, fmt.Errorf("journal reader reported a diagnostic: %s", shortDiagnostic(other))
+		}
+		if line := stderr.firstLine(); line != p.skippedFile {
+			p.skippedFile = line
+			slog.Warn("watchdog journal reader skips a damaged journal file; its records are not checked", "diagnostic", line)
+		}
 	}
 	return result, nil
+}
+
+// unskippedDiagnostic returns the first stderr line that is not journalctl's
+// notice of a damaged file it skips, such as "Journal file X is truncated,
+// ignoring file.". journalctl prints that notice on every run, even with
+// --quiet, and still reads the other files, so failing on it would keep
+// monitoring unknown until the file is removed.
+func unskippedDiagnostic(stderr string) string {
+	for line := range strings.SplitSeq(strings.TrimSuffix(stderr, "\n"), "\n") {
+		if !strings.HasSuffix(line, "ignoring file.") {
+			return cmp.Or(line, "empty line")
+		}
+	}
+	return ""
 }
 
 // parseJournal reports eof when it read all output, rather than stopping at

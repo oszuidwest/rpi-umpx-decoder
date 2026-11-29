@@ -88,6 +88,7 @@ func TestLocalProbeJournalFailuresKeepBookmarkAndPCM(t *testing.T) {
 	for _, tc := range []struct{ name, script, diagnostic string }{
 		{"stderr", "printf 'warning\\033[0m\\t: damaged journal\\nsecond line\\n' >&2\n", "journal reader reported a diagnostic: warning[0m: damaged journal"},
 		{"exit", "exit 7\n", "journal reader failed: exit status 7"},
+		{"skipped_and_other", "printf 'Journal file x.journal~ is truncated, ignoring file.\\nFailed to iterate through journal: Bad message\\n' >&2\n", "journal reader reported a diagnostic: Failed to iterate through journal: Bad message"},
 		{"exit_stderr", "echo 'No journal files were opened due to insufficient permissions.' >&2\nexit 1\n", "journal reader failed: exit status 1: No journal files were opened due to insufficient permissions."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -121,7 +122,7 @@ func TestLocalProbeJournalFailuresKeepBookmarkAndPCM(t *testing.T) {
 // lock before exec on macOS.
 func TestLocalProbeJournalTruncationCancelsReader(t *testing.T) {
 	line := strings.TrimSpace(journalLine(t, "entry", "Buffer filling", "1792397600000000"))
-	p := LocalProbe{journalctlPath: fakeCommand(t, fmt.Sprintf("i=0\nwhile [ \"$i\" -lt %d ]; do\n printf '%%s\\n' '%s'\n i=$((i+1))\ndone\nexec sleep 30\n", maxRecords+1, line))}
+	p := LocalProbe{journalctlPath: fakeCommand(t, skippedFileNotice+fmt.Sprintf("i=0\nwhile [ \"$i\" -lt %d ]; do\n printf '%%s\\n' '%s'\n i=$((i+1))\ndone\nexec sleep 30\n", maxRecords+1, line))}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	result, err := p.readJournal(ctx, Bookmark{})
@@ -182,6 +183,39 @@ esac
 		if _, err := fmt.Sscanf(args[len(args)-1], "--since=@%d", &since); err != nil || since < before.Add(-time.Minute).Unix() || since > time.Now().Add(-time.Minute).Unix() {
 			t.Fatalf("backfill did not request the last minute: %q", args)
 		}
+	}
+}
+
+// skippedFileNotice prints the stderr notices journalctl gives for damaged
+// files it skips, even with --quiet.
+const skippedFileNotice = `echo 'Journal file /var/log/journal/m/system@a.journal~ is truncated, ignoring file.' >&2
+echo 'Journal file /var/log/journal/m/user-1000.journal is corrupted, ignoring file.' >&2
+`
+
+// Not parallel: it captures the process-wide logger.
+func TestLocalProbeAcceptsSkippedJournalFiles(t *testing.T) {
+	logs := captureLogs(t)
+	anchor := journalLine(t, "saved", "overlap", "1792397600000000")
+	record, err := decodeRecord([]byte(anchor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	bookmark := Bookmark{Cursor: record.Cursor, Key: record.Key}
+	p := testLocalProbe(t, skippedFileNotice+"cat <<'JOURNAL'\n"+anchor+journalLine(t, "next", "new entry", "1792397610000000")+"JOURNAL\n")
+	for range 2 {
+		result, err := p.Read(t.Context(), bookmark)
+		if err != nil || result.JournalErr != nil || result.Gap || !result.CaughtUp || len(result.Records) != 1 || result.Bookmark.Cursor != "next" {
+			t.Fatalf("skipped damaged file blocked the journal: %+v %v", result, err)
+		}
+	}
+	checkLogCount(t, logs, "watchdog journal reader skips a damaged journal file", 1)
+	checkLogCount(t, logs, "system@a.journal~ is truncated", 1)
+
+	// The saved entry may sit in the damaged file: the gap still rereads.
+	p.journalctlPath = fakeCommand(t, skippedFileNotice+"cat <<'JOURNAL'\n"+journalLine(t, "other", "new entry", "1792397610000000")+"JOURNAL\n")
+	result, err := p.Read(t.Context(), bookmark)
+	if err != nil || result.JournalErr != nil || !result.Gap || !result.CaughtUp || result.Bookmark.Cursor != "other" {
+		t.Fatalf("skipped damaged file kept a lost overlap from rereading: %+v %v", result, err)
 	}
 }
 
