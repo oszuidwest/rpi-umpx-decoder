@@ -315,13 +315,26 @@ func (p *LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journa
 	if err != nil {
 		return journalRead{}, err
 	}
-	if len(latest.Records) == 1 {
-		if latest.Records[0].TimeUS < since*1e6 {
-			result.Bookmark = latest.Bookmark
-		} else if again, err := p.journalctl(ctx, bookmark, "--no-tail", window); err != nil || len(again.Records) != 0 {
-			return again, err
+	// A skipped file seen by any of these reads keeps the poll unread.
+	unread := result.Unread || latest.Unread
+	switch {
+	case len(latest.Records) != 1:
+	case latest.Records[0].TimeUS < since*1e6:
+		result.Bookmark = latest.Bookmark
+	default:
+		again, err := p.journalctl(ctx, bookmark, "--no-tail", window)
+		if err != nil {
+			return journalRead{}, err
+		}
+		unread = unread || again.Unread
+		result = again
+		if len(result.Records) == 0 {
+			// Still not in the window: process the latest entry itself, so
+			// the bookmark is never left empty behind a new record.
+			result = latest
 		}
 	}
+	result.Unread = unread
 	return result, nil
 }
 

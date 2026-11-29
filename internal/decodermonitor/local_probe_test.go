@@ -324,6 +324,30 @@ func TestLocalProbeAcceptsSkippedJournalFiles(t *testing.T) {
 // A skipped file that changed after the bookmark entry, or cannot be
 // checked, may hold records the read missed. The poll is then unknown, but
 // the bookmark still moves on.
+// A skip notice seen by only one of the reads behind an empty window still
+// marks the poll unread, also when a later read returns the records.
+func TestLocalProbeEmptyWindowKeepsUnreadAcrossReads(t *testing.T) {
+	latest := journalLine(t, "latest", "Buffer filling", strconv.FormatInt(time.Now().UnixMicro(), 10))
+	p := testLocalProbe(t, `printf '%s\n' "$@" END >> "$0.args"
+n=$(grep -c END "$0.args")
+case "$*" in
+ *--lines=1*) cat <<'JOURNAL'
+`+latest+`JOURNAL
+  ;;
+ *) if [ "$n" -eq 1 ]; then echo 'Journal file /var/log/journal/m/system@a.journal~ is truncated, ignoring file.' >&2; fi
+    if [ "$n" -eq 3 ]; then cat <<'JOURNAL'
+`+latest+`JOURNAL
+    fi
+  ;;
+esac
+exit 0
+`)
+	result, err := p.Read(t.Context(), Bookmark{})
+	if err != nil || result.JournalErr != nil || len(result.Records) != 1 || !result.Unread {
+		t.Fatalf("skip notice from the first read was lost: %+v %v", result, err)
+	}
+}
+
 func TestLocalProbeSkippedFileMayHoldUnreadRecords(t *testing.T) {
 	const reason = "journal skipped a damaged file that may hold unread records"
 	anchor := journalLine(t, "saved", "overlap", strconv.Itoa(anchorTime))
@@ -420,6 +444,7 @@ func TestLocalProbeAnchorsAnEmptyRead(t *testing.T) {
 		{"older_entry", "1792397600000000", true, false, 2},
 		// Logged during the empty read: the window is read once more.
 		{"newer_entry", now, false, true, 3},
+		// Still not in the window: the latest entry itself is processed.
 		{"newer_entry_not_yet_readable", now, false, false, 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -444,12 +469,11 @@ exit 0
 			if decodeErr != nil {
 				t.Fatal(decodeErr)
 			}
-			want, records := Bookmark{}, 0
-			if tc.anchor || tc.arrives {
-				want = record.bookmark()
-			}
-			if tc.arrives {
-				records = 1
+			// The bookmark is never left empty: an older entry anchors it, a
+			// newer one is processed.
+			want, records := record.bookmark(), 1
+			if tc.anchor {
+				records = 0
 			}
 			if err != nil || result.JournalErr != nil || result.Gap || !result.CaughtUp || len(result.Records) != records || result.Bookmark != want {
 				t.Fatalf("empty read anchored at %+v with %d records, want %+v with %d: %+v %v", result.Bookmark, len(result.Records), want, records, result, err)
