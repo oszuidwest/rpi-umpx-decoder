@@ -50,10 +50,28 @@ func testProcRoot(t *testing.T) string {
 	})
 }
 
+// testJournalDirs returns a missing persistent and a volatile journal
+// directory that holds a system journal file for testMachineID.
+func testJournalDirs(t *testing.T) []string {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "run", testMachineID), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "run", testMachineID, "system.journal"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return []string{filepath.Join(dir, "var"), filepath.Join(dir, "run")}
+}
+
+const testMachineID = "0123456789abcdef0123456789abcdef"
+
 func testLocalProbe(t *testing.T, journal string) LocalProbe {
 	t.Helper()
 	return LocalProbe{
 		PCMStatus:      "/proc/asound/hifiberry/pcm0p/sub0/status",
+		machineID:      testMachineID,
+		journalDirs:    testJournalDirs(t),
 		journalctlPath: fakeCommand(t, journal),
 		systemctlPath:  fakeCommand(t, "printf 'ActiveState=active\\nMainPID=100\\nActiveEnterTimestampMonotonic=100000000\\n'\n"),
 		procRoot:       testProcRoot(t),
@@ -174,6 +192,64 @@ func TestLocalProbeServiceStatusFailure(t *testing.T) {
 			}
 			if ctx.Err() != nil || result.JournalErr != nil || !result.CaughtUp || result.PCM.State != "RUNNING" {
 				t.Fatalf("service failure blocked journal/PCM observations: %+v %v", result, ctx.Err())
+			}
+		})
+	}
+}
+
+// Not parallel: a forked fake can briefly inherit another test's store
+// lock before exec on macOS.
+func TestLocalProbeRequiresSystemJournalFile(t *testing.T) {
+	notDir := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(notDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		change func(*LocalProbe)
+		want   string
+	}{
+		{"none", func(p *LocalProbe) { p.journalDirs = []string{t.TempDir(), t.TempDir()} }, "no system journal file"},
+		{"stat_error", func(p *LocalProbe) { p.journalDirs = append(p.journalDirs, notDir) }, "check system journal file: "},
+		{"machine_id_unavailable", func(p *LocalProbe) { p.machineID = "" }, "machine ID unavailable"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// journalctl exits zero without output, as with Storage=none.
+			p := testLocalProbe(t, "exit 0\n")
+			tc.change(&p)
+			result, err := p.Read(t.Context(), Bookmark{})
+			if err != nil || result.JournalErr == nil || !strings.HasPrefix(result.JournalErr.Error(), tc.want) {
+				t.Fatalf("missing journal file not reported: %+v %v", result.JournalErr, err)
+			}
+			if !result.Gap || result.CaughtUp || result.PCM.State != "RUNNING" {
+				t.Fatalf("missing journal file was trusted or blinded the PCM check: %+v", result)
+			}
+		})
+	}
+	p := testLocalProbe(t, "exit 0\n")
+	if result, err := p.Read(t.Context(), Bookmark{}); err != nil || result.JournalErr != nil || !result.CaughtUp {
+		t.Fatalf("volatile system journal not accepted: %+v %v", result, err)
+	}
+}
+
+// Not parallel: a forked fake can briefly inherit another test's store
+// lock before exec on macOS.
+func TestCheckJournalRequiresCurrentBoot(t *testing.T) {
+	procRoot := fakeProcRoot(t, fstest.MapFS{
+		"sys/kernel/random/boot_id": {Data: []byte("0f3a2b1c-4d5e-6f70-8192-a3b4c5d6e7f8\n")},
+	})
+	for _, tc := range []struct{ name, script, want string }{
+		{"current", "echo ' 0 0f3a2b1c4d5e6f708192a3b4c5d6e7f8 Sun 2026-11-29 20:00:00 CET-Sun 2026-11-29 22:00:00 CET'\n", ""},
+		{"older", "echo ' 0 ffffffffffffffffffffffffffffffff Sun 2026-11-01 20:00:00 CET-Sun 2026-11-01 22:00:00 CET'\n", "no journal for the current boot"},
+		{"empty", "exit 0\n", "no journal for the current boot"},
+		{"failed", "exit 1\n", "list journal boots: exit status 1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := LocalProbe{journalctlPath: fakeCommand(t, `[ "$*" = "--list-boots -n 1 --quiet" ] || exit 9
+`+tc.script), procRoot: procRoot}
+			err := p.CheckJournal(t.Context())
+			if got := fmt.Sprint(err); (tc.want == "" && err != nil) || (tc.want != "" && got != tc.want) {
+				t.Fatalf("CheckJournal = %v, want %q", err, tc.want)
 			}
 		})
 	}

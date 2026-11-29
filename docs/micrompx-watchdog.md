@@ -51,7 +51,7 @@ sudo systemctl enable --now micrompx-watchdog.service
 sudo journalctl -u micrompx-watchdog.service -f
 ```
 
-`-check` validates the watchdog configuration. When `send_mail` is `true`, it also checks the M365 file's shape and permissions. It cannot detect placeholder credentials. It does not poll hardware, write state, fetch an OAuth token or send mail. The service supplies journal-group membership.
+`-check` validates the watchdog configuration. When `send_mail` is `true`, it also checks the M365 file's shape and permissions. It cannot detect placeholder credentials. It also fails when `journalctl --list-boots -n 1` does not show the current boot. It does not poll hardware, write state, fetch an OAuth token or send mail. The service supplies journal-group membership.
 
 Test actual access and the service sandbox with `send_mail: false` first. Preview notifications are logged as not sent. Real mail queued before sending was turned off is kept until sending is enabled again; it does not block previews or the heartbeat. After preview validation, stop only the watchdog, change `send_mail` to `true`, run `-check`, and start only the watchdog again. This does not restart MicroMPX. An open preview incident may next notify at its escalation or reminder rather than open a second incident.
 
@@ -122,6 +122,8 @@ journalctl --disk-usage
 ```
 
 Check that `/var/log/journal` exists and contains journal directories, and check any local `Storage=` overrides. `journalctl --disk-usage` reports the current journal size; it does not by itself prove persistence. Volatile journals live under `/run/log/journal`. Without persistence, the records referenced by an incident cursor are lost on reboot, even though the watchdog's state and queued notifications survive. Persistent journald can retain records across reboots within its limits, but increases SD-card writes that the RAM-disk setup is intended to avoid. Choose that trade-off per site; the installer leaves persistence unchanged.
+
+`Storage=none` is not supported. journald then keeps no journal file, and `journalctl` exits without error and without records. Each poll checks for `system.journal` under `/var/log/journal/<machine-id>/` or `/run/log/journal/<machine-id>/`. When neither exists, monitoring is unknown with the reason `no system journal file`.
 
 Cursor, incident and outbox are committed together in one atomic write to `state.json`. Corrupt or unsupported state is refused, never silently replaced. An exclusive lock stops two watchdogs from sharing one state directory. Files and directories it creates are 0600 and 0700. The playback baseline and the unknown-monitoring grace are kept in memory and rebuilt after a restart. Never delete the state to hide a pending incident. State contains no M365 credentials, but local raw log messages can contain sensitive operational data.
 

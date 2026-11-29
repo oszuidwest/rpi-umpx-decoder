@@ -7,10 +7,14 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -117,14 +121,94 @@ type Prober interface {
 type LocalProbe struct {
 	PCMStatus string
 
+	machineID    string
+	machineIDErr error
+
 	// Empty paths use /usr/bin/journalctl, /usr/bin/systemctl and /proc.
 	journalctlPath string
 	systemctlPath  string
 	procRoot       string
+	journalDirs    []string // nil uses the persistent and volatile journal directories
+}
+
+var machineIDPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// NewLocalProbe reads /etc/machine-id once; an unreadable ID is reported as a
+// journal failure by every Read.
+func NewLocalProbe(pcmStatus string) *LocalProbe {
+	p := &LocalProbe{PCMStatus: pcmStatus}
+	data, err := os.ReadFile("/etc/machine-id")
+	id := strings.TrimSpace(string(data))
+	switch {
+	case err != nil:
+		p.machineIDErr = fmt.Errorf("read machine ID: %w", err)
+	case !machineIDPattern.MatchString(id):
+		p.machineIDErr = errors.New("invalid machine ID")
+	default:
+		p.machineID = id
+	}
+	return p
+}
+
+// systemJournal fails when journald keeps no system journal file. journalctl
+// then prints nothing and exits zero even though no records can arrive, for
+// example with Storage=none.
+func (p *LocalProbe) systemJournal() error {
+	if p.machineIDErr != nil {
+		return p.machineIDErr
+	}
+	if p.machineID == "" {
+		return errors.New("machine ID unavailable")
+	}
+	dirs := p.journalDirs
+	if dirs == nil {
+		dirs = []string{"/var/log/journal", "/run/log/journal"}
+	}
+	found := false
+	for _, dir := range dirs {
+		_, err := os.Stat(filepath.Join(dir, p.machineID, "system.journal"))
+		switch {
+		case err == nil:
+			found = true
+		case !errors.Is(err, os.ErrNotExist):
+			return fmt.Errorf("check system journal file: %w", err)
+		}
+	}
+	if !found {
+		return errors.New("no system journal file")
+	}
+	return nil
+}
+
+// CheckJournal fails unless journald holds records of the current boot.
+func (p *LocalProbe) CheckJournal(ctx context.Context) error {
+	root, err := os.OpenRoot(cmp.Or(p.procRoot, "/proc"))
+	if err != nil {
+		return fmt.Errorf("open procfs: %w", err)
+	}
+	defer func() { _ = root.Close() }()
+	bootID, err := readProc(root, "sys/kernel/random/boot_id")
+	if err != nil {
+		return err
+	}
+	// journalctl prints the boot ID without dashes.
+	bootID = strings.ReplaceAll(strings.TrimSpace(bootID), "-", "")
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, cmp.Or(p.journalctlPath, "/usr/bin/journalctl"), "--list-boots", "-n", "1", "--quiet") //nolint:gosec // Private test override; production uses the fixed absolute path.
+	cmd.WaitDelay = time.Second
+	output, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("list journal boots: %w", err)
+	}
+	if bootID == "" || !slices.Contains(strings.Fields(string(output)), bootID) {
+		return errors.New("no journal for the current boot")
+	}
+	return nil
 }
 
 // Read only invokes journalctl and systemctl show, never service-control actions.
-func (p LocalProbe) Read(ctx context.Context, bookmark Bookmark) (Probe, error) {
+func (p *LocalProbe) Read(ctx context.Context, bookmark Bookmark) (Probe, error) {
 	var result Probe
 	root, err := os.OpenRoot(cmp.Or(p.procRoot, "/proc"))
 	if err != nil {
@@ -152,7 +236,11 @@ func (p LocalProbe) Read(ctx context.Context, bookmark Bookmark) (Probe, error) 
 	}
 	// Journal failures must not blind the independent kernel playback check.
 	journalCtx, journalCancel := context.WithTimeout(ctx, 5*time.Second)
-	journal, journalErr := p.readJournal(journalCtx, bookmark)
+	var journal journalRead
+	journalErr := p.systemJournal()
+	if journalErr == nil {
+		journal, journalErr = p.readJournal(journalCtx, bookmark)
+	}
 	if journalErr == nil && journal.Gap {
 		journal, journalErr = p.readJournal(journalCtx, Bookmark{})
 		journal.Gap = true
@@ -166,7 +254,7 @@ func (p LocalProbe) Read(ctx context.Context, bookmark Bookmark) (Probe, error) 
 	return result, nil
 }
 
-func (p LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journalRead, error) {
+func (p *LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journalRead, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	// Only MESSAGE plus the identity fields journalctl always adds: a large field,
@@ -292,7 +380,7 @@ func journalText(value any) string {
 	return ""
 }
 
-func (p LocalProbe) serviceStatus(ctx context.Context) (active string, pid int, activeEnter float64, err error) {
+func (p *LocalProbe) serviceStatus(ctx context.Context) (active string, pid int, activeEnter float64, err error) {
 	cmd := exec.CommandContext(ctx, cmp.Or(p.systemctlPath, "/usr/bin/systemctl"), "show", "--no-pager", "micrompx.service", "-p", "ActiveState", "-p", "MainPID", "-p", "ActiveEnterTimestampMonotonic") //nolint:gosec // Private test override; production uses the fixed absolute path.
 	cmd.WaitDelay = time.Second
 	output, err := cmd.Output()

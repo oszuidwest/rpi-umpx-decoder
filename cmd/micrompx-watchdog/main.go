@@ -19,16 +19,17 @@ import (
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stderr, nil)))
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr)
+	code := run(ctx, os.Args[1:], os.Stdout, os.Stderr, (&decodermonitor.LocalProbe{}).CheckJournal)
 	cancel()
 	os.Exit(code)
 }
 
-func run(ctx context.Context, args []string, output, diagnostics io.Writer) int {
+// checkJournal is a parameter so tests can run -check without a local journal.
+func run(ctx context.Context, args []string, output, diagnostics io.Writer, checkJournal func(context.Context) error) int {
 	flags := flag.NewFlagSet("micrompx-watchdog", flag.ContinueOnError)
 	flags.SetOutput(diagnostics)
 	path := flags.String("config", "/etc/micrompx-watchdog/config.json", "Existing private watchdog JSON configuration")
-	check := flags.Bool("check", false, "Validate configuration and exit; no polling, state writes or mail")
+	check := flags.Bool("check", false, "Validate configuration and the current boot's journal, then exit; no polling, state writes or mail")
 	flags.Usage = func() {
 		_, _ = fmt.Fprintln(diagnostics, "Usage: micrompx-watchdog [-config path] [-check]\n\nLocal Linux log and ALSA watchdog. Observe and notify only: never restarts,\nresets, changes decoder settings or opens a playback device. Sending email\nis opt-in via send_mail; the default mode logs notification previews.")
 		flags.PrintDefaults()
@@ -54,6 +55,10 @@ func run(ctx context.Context, args []string, output, diagnostics io.Writer) int 
 		return 1
 	}
 	if *check {
+		if err := checkJournal(ctx); err != nil {
+			_, _ = fmt.Fprintln(diagnostics, err)
+			return 1
+		}
 		_, _ = fmt.Fprintln(output, "configuration valid; no mail sent or decoder accessed")
 		return 0
 	}
@@ -71,7 +76,7 @@ func run(ctx context.Context, args []string, output, diagnostics io.Writer) int 
 			slog.Error("close watchdog state", "error", err)
 		}
 	}()
-	runner := decodermonitor.Runner{Config: cfg, Store: store, Probe: decodermonitor.LocalProbe{PCMStatus: cfg.PCMStatus}, Sender: sender}
+	runner := decodermonitor.Runner{Config: cfg, Store: store, Probe: decodermonitor.NewLocalProbe(cfg.PCMStatus), Sender: sender}
 	if err := runner.Run(ctx); err != nil {
 		if errors.Is(err, context.Canceled) {
 			return 0
