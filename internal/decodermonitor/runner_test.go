@@ -220,13 +220,14 @@ func TestShutdownDuringSendIsNotAFailedAttempt(t *testing.T) {
 func TestPollAdvancesTheCommittedBookmark(t *testing.T) {
 	t.Parallel()
 	cfg, store := testStore(t)
-	var seen []Bookmark
+	var seen, returned []Bookmark
 	probe := probeFunc(func(_ context.Context, bookmark Bookmark) (Probe, error) {
 		seen = append(seen, bookmark)
 		at := time.Now()
 		p := *healthyProbe(at, uint64(len(seen))*1920000)
 		record := Record{TimeUS: at.UnixMicro(), Message: "Buffer filling", Cursor: fmt.Sprint("c", len(seen)), Key: fmt.Sprint("k", len(seen))}
-		p.Records, p.Bookmark = []Record{record}, Bookmark{Cursor: record.Cursor, Key: record.Key}
+		p.Records, p.Bookmark = []Record{record}, record.bookmark()
+		returned = append(returned, p.Bookmark)
 		return p, nil
 	})
 	r := Runner{Config: cfg, Store: store, Probe: probe}
@@ -235,11 +236,11 @@ func TestPollAdvancesTheCommittedBookmark(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(seen) != 3 || seen[0] != (Bookmark{}) || seen[2] != (Bookmark{Cursor: "c2", Key: "k2"}) {
+	if len(seen) != 3 || seen[0] != (Bookmark{}) || seen[2] != returned[1] || seen[2].Cursor != "c2" {
 		t.Fatalf("poll did not resume from the committed bookmark: %+v", seen)
 	}
 	s, err := store.Snapshot()
-	if err != nil || s.Bookmark != (Bookmark{Cursor: "c3", Key: "k3"}) {
+	if err != nil || s.Bookmark != returned[2] || s.Bookmark.TimeUS == 0 {
 		t.Fatalf("last poll bookmark was not committed: %+v %v", s.Bookmark, err)
 	}
 }

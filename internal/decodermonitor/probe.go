@@ -35,9 +35,11 @@ const (
 
 // Bookmark keeps the opaque journal cursor and the canonical entry fingerprint.
 // The overlap entry, not a comparison of opaque cursor strings, checks continuity.
+// TimeUS is the entry's realtime timestamp, compared with skipped files.
 type Bookmark struct {
 	Cursor string `json:"cursor"`
 	Key    string `json:"key"`
+	TimeUS int64  `json:"time_us"`
 }
 
 // Record preserves the scoped journal entry's identity and original message.
@@ -49,6 +51,10 @@ type Record struct {
 	// Incomplete marks a null MESSAGE: journalctl prints null for a field
 	// over 4096 bytes, so the text cannot be checked for impact.
 	Incomplete bool
+}
+
+func (r Record) bookmark() Bookmark {
+	return Bookmark{Cursor: r.Cursor, Key: r.Key, TimeUS: r.TimeUS}
 }
 
 // PCM is a read-only kernel snapshot, not a measurement of audible programme level.
@@ -66,6 +72,7 @@ type journalRead struct {
 	Records  []Record
 	Gap      bool // overlap entry not found or journal unreadable; history may be missing
 	CaughtUp bool
+	Unread   bool // a skipped damaged file may hold records after the bookmark
 }
 
 // Probe reports both journal continuity and playback progress independently.
@@ -97,6 +104,8 @@ func (p *Probe) unknownReason() string {
 		return "journal continuity lost; missing history cannot be reconstructed"
 	case !p.CaughtUp:
 		return "journal reader has not caught up"
+	case p.Unread:
+		return "journal skipped a damaged file that may hold unread records"
 	}
 	for _, record := range p.Records {
 		if record.Incomplete {
@@ -275,6 +284,7 @@ func (p *LocalProbe) readBatches(ctx context.Context, bookmark Bookmark) (journa
 			return journalRead{}, nextErr
 		}
 		next.Records = append(result.Records, next.Records...)
+		next.Unread = next.Unread || result.Unread
 		result = next
 	}
 	return result, err
@@ -363,8 +373,23 @@ func (p *LocalProbe) journalctl(ctx context.Context, bookmark Bookmark, position
 			p.skippedFile = line
 			slog.Warn("watchdog journal reader skips a damaged journal file; its records are not checked", "diagnostic", line)
 		}
+		result.Unread = changedSince(stderr.buffer.String(), bookmark.TimeUS)
 	}
 	return result, nil
+}
+
+// changedSince reports whether a file named in the skip notices may hold
+// records after timeUS: it changed after that time, cannot be checked, or
+// timeUS is unknown.
+func changedSince(notices string, timeUS int64) bool {
+	for line := range strings.SplitSeq(strings.TrimSuffix(notices, "\n"), "\n") {
+		path, _ := skippedPath(line)
+		info, err := os.Stat(path)
+		if timeUS == 0 || err != nil || info.ModTime().UnixMicro() > timeUS {
+			return true
+		}
+	}
+	return false
 }
 
 // unskippedDiagnostic returns the first stderr line that is not journalctl's
@@ -374,29 +399,28 @@ func (p *LocalProbe) journalctl(ctx context.Context, bookmark Bookmark, position
 // monitoring unknown until the file is removed.
 func unskippedDiagnostic(stderr string) string {
 	for line := range strings.SplitSeq(strings.TrimSuffix(stderr, "\n"), "\n") {
-		if !skippableFile(line) {
+		if _, ok := skippedPath(line); !ok {
 			return cmp.Or(line, "empty line")
 		}
 	}
 	return ""
 }
 
-// skippableFile reports whether line is journalctl's notice of a damaged file
-// that cannot hold the newest decoder records: an archived journal
-// ("name@....journal"), a file journald set aside ("....journal~") or a user
-// journal. A damaged active system.journal
-// is never skippable.
-func skippableFile(line string) bool {
+// skippedPath returns the file named when line is journalctl's notice of a
+// damaged file that cannot hold the newest decoder records: an archived
+// journal ("name@....journal"), a file journald set aside ("....journal~") or
+// a user journal. A damaged active system.journal is never skippable.
+func skippedPath(line string) (string, bool) {
 	rest, ok := strings.CutPrefix(line, "Journal file ")
 	if !ok || !strings.HasSuffix(line, ", ignoring file.") {
-		return false
+		return "", false
 	}
 	path, _, ok := strings.Cut(rest, " is ")
 	if !ok {
-		return false
+		return "", false
 	}
 	name := filepath.Base(path)
-	return strings.Contains(name, "@") || strings.HasSuffix(name, ".journal~") || strings.HasPrefix(name, "user-")
+	return path, strings.Contains(name, "@") || strings.HasSuffix(name, ".journal~") || strings.HasPrefix(name, "user-")
 }
 
 // parseJournal reports eof when it read all output, rather than stopping at
@@ -430,7 +454,7 @@ func parseJournal(input io.Reader, bookmark Bookmark) (journalRead, bool, error)
 			continue
 		}
 		result.Records = append(result.Records, record)
-		result.Bookmark = Bookmark{Cursor: record.Cursor, Key: record.Key}
+		result.Bookmark = record.bookmark()
 	}
 	if err := scanner.Err(); err != nil {
 		return journalRead{}, false, fmt.Errorf("read journal output: %w", err)

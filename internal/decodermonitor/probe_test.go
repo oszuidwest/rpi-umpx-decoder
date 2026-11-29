@@ -30,7 +30,7 @@ func TestJournalOpaqueCursorAliasAndLostAnchor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	bookmark := Bookmark{Cursor: record.Cursor, Key: record.Key}
+	bookmark := record.bookmark()
 	alias := journalLine(t, "different-opaque-alias", "Buffer filling", "1792397600000000")
 	next := journalLine(t, "next", "Buffer empty", "1792397610000000")
 	result, _, err := parseJournal(strings.NewReader(alias+next), bookmark)
@@ -97,7 +97,7 @@ func TestJournalOverlapIsNotChargedToBatchBudget(t *testing.T) {
 	if len(input) != maxBatchBytes+1 {
 		t.Fatalf("fixture size %d", len(input))
 	}
-	result, eof, err := parseJournal(strings.NewReader(input), Bookmark{Cursor: record.Cursor, Key: record.Key})
+	result, eof, err := parseJournal(strings.NewReader(input), record.bookmark())
 	if err != nil || !eof || !result.CaughtUp || result.Gap || len(result.Records) != lines || result.Bookmark.Cursor != "n3" {
 		t.Fatalf("large overlap entry blocked the next record: records=%d caught_up=%v bookmark=%v err=%v", len(result.Records), result.CaughtUp, result.Bookmark.Cursor, err)
 	}

@@ -102,7 +102,7 @@ func TestLocalProbeJournalFailuresKeepBookmarkAndPCM(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			bookmark := Bookmark{Cursor: record.Cursor, Key: record.Key}
+			bookmark := record.bookmark()
 			p := testLocalProbe(t, "cat <<'JOURNAL'\n"+anchor+journalLine(t, "next", "new entry", "1792397610000000")+"JOURNAL\n"+tc.script)
 			result, err := p.Read(t.Context(), bookmark)
 			if err != nil || result.JournalErr == nil {
@@ -124,7 +124,7 @@ func TestLocalProbeJournalFailuresKeepBookmarkAndPCM(t *testing.T) {
 
 func TestLocalProbeJournalTruncationCancelsReader(t *testing.T) {
 	line := strings.TrimSpace(journalLine(t, "entry", "Buffer filling", "1792397600000000"))
-	p := LocalProbe{journalctlPath: fakeCommand(t, skippedFileNotice+fmt.Sprintf("i=0\nwhile [ \"$i\" -lt %d ]; do\n printf '%%s\\n' '%s'\n i=$((i+1))\ndone\nexec sleep 30\n", maxRecords+1, line))}
+	p := LocalProbe{journalctlPath: fakeCommand(t, skipNotices(t, time.Time{}, time.Time{})+fmt.Sprintf("i=0\nwhile [ \"$i\" -lt %d ]; do\n printf '%%s\\n' '%s'\n i=$((i+1))\ndone\nexec sleep 30\n", maxRecords+1, line))}
 	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
 	defer cancel()
 	result, err := p.readJournal(ctx, Bookmark{})
@@ -137,12 +137,13 @@ func TestLocalProbeJournalTruncationCancelsReader(t *testing.T) {
 }
 
 // writeBacklog writes records+1 journal lines, the first one the overlap
-// entry, and returns a fake journalctl that serves them from --cursor on.
+// entry at anchorTime and each next one a microsecond later, and returns a
+// fake journalctl that serves them from --cursor on.
 func writeBacklog(t *testing.T, records int) (journal string, bookmark Bookmark) {
 	t.Helper()
 	var data strings.Builder
 	for i := range records + 1 {
-		data.WriteString(journalLine(t, "c"+strconv.Itoa(i), "Buffer filling", "1792397600000000"))
+		data.WriteString(journalLine(t, "c"+strconv.Itoa(i), "Buffer filling", strconv.Itoa(anchorTime+i)))
 	}
 	path := filepath.Join(t.TempDir(), "journal")
 	writeTestFile(t, path, data.String())
@@ -154,7 +155,7 @@ func writeBacklog(t *testing.T, records int) (journal string, bookmark Bookmark)
 	// Line n+1 holds cursor cn.
 	return `for a; do case "$a" in --cursor=c*) n=${a#--cursor=c} ;; esac; done
 exec tail -n +$((n+1)) '` + path + `'
-`, Bookmark{Cursor: record.Cursor, Key: record.Key}
+`, record.bookmark()
 }
 
 // A poll reads further batches from where the last one stopped, up to
@@ -183,6 +184,18 @@ func TestLocalProbeReadsBatchesUntilCaughtUp(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A skipped file that changed after the first batch's bookmark keeps the
+// poll incomplete, even when it is older than a later batch's bookmark.
+func TestLocalProbeBatchesKeepUnreadSkippedFile(t *testing.T) {
+	journal, bookmark := writeBacklog(t, 2*maxRecords)
+	changed := time.UnixMicro(anchorTime + 10)
+	p := testLocalProbe(t, skipNotices(t, changed, changed)+journal)
+	result, err := p.readBatches(t.Context(), bookmark)
+	if err != nil || !result.CaughtUp || len(result.Records) != 2*maxRecords || !result.Unread {
+		t.Fatalf("later batch cleared the unread skipped file: records=%d caught_up=%v unread=%v err=%v", len(result.Records), result.CaughtUp, result.Unread, err)
 	}
 }
 
@@ -252,25 +265,48 @@ esac
 	}
 }
 
-// skippedFileNotice prints the stderr notices journalctl gives for damaged
-// files it skips, even with --quiet.
-const skippedFileNotice = `echo 'Journal file /var/log/journal/m/system@a.journal~ is truncated, ignoring file.' >&2
-echo 'Journal file /var/log/journal/m/user-1000.journal is corrupted, ignoring file.' >&2
-`
+// skipNotices prints the stderr notices journalctl gives for damaged files it
+// skips, even with --quiet: an archived system journal and a user journal,
+// created with the given modification times. A zero time leaves the file
+// missing.
+func skipNotices(t *testing.T, archived, user time.Time) string {
+	t.Helper()
+	dir := t.TempDir()
+	var script strings.Builder
+	for _, file := range []struct {
+		name, damage string
+		mtime        time.Time
+	}{{"system@a.journal~", "truncated", archived}, {"user-1000.journal", "corrupted", user}} {
+		path := filepath.Join(dir, file.name)
+		if !file.mtime.IsZero() {
+			writeTestFile(t, path, "")
+			if err := os.Chtimes(path, file.mtime, file.mtime); err != nil {
+				t.Fatal(err)
+			}
+		}
+		fmt.Fprintf(&script, "echo 'Journal file %s is %s, ignoring file.' >&2\n", path, file.damage)
+	}
+	return script.String()
+}
+
+// anchorTime is the time of the overlap entry the skip tests resume from.
+const anchorTime = 1792397600000000
 
 // Not parallel: it captures the process-wide logger.
 func TestLocalProbeAcceptsSkippedJournalFiles(t *testing.T) {
 	logs := captureLogs(t)
-	anchor := journalLine(t, "saved", "overlap", "1792397600000000")
+	anchor := journalLine(t, "saved", "overlap", strconv.Itoa(anchorTime))
 	record, err := decodeRecord([]byte(anchor))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bookmark := Bookmark{Cursor: record.Cursor, Key: record.Key}
-	p := testLocalProbe(t, skippedFileNotice+"cat <<'JOURNAL'\n"+anchor+journalLine(t, "next", "new entry", "1792397610000000")+"JOURNAL\n")
+	bookmark := record.bookmark()
+	older := time.UnixMicro(anchorTime).Add(-time.Hour)
+	notices := skipNotices(t, older, older)
+	p := testLocalProbe(t, notices+"cat <<'JOURNAL'\n"+anchor+journalLine(t, "next", "new entry", "1792397610000000")+"JOURNAL\n")
 	for range 2 {
 		result, err := p.Read(t.Context(), bookmark)
-		if err != nil || result.JournalErr != nil || result.Gap || !result.CaughtUp || len(result.Records) != 1 || result.Bookmark.Cursor != "next" {
+		if err != nil || result.JournalErr != nil || result.Gap || !result.CaughtUp || result.Unread || len(result.Records) != 1 || result.Bookmark.Cursor != "next" {
 			t.Fatalf("skipped damaged file blocked the journal: %+v %v", result, err)
 		}
 	}
@@ -278,10 +314,77 @@ func TestLocalProbeAcceptsSkippedJournalFiles(t *testing.T) {
 	checkLogCount(t, logs, "system@a.journal~ is truncated", 1)
 
 	// The saved entry may sit in the damaged file: the gap still rereads.
-	p.journalctlPath = fakeCommand(t, skippedFileNotice+"cat <<'JOURNAL'\n"+journalLine(t, "other", "new entry", "1792397610000000")+"JOURNAL\n")
+	p.journalctlPath = fakeCommand(t, notices+"cat <<'JOURNAL'\n"+journalLine(t, "other", "new entry", "1792397610000000")+"JOURNAL\n")
 	result, err := p.Read(t.Context(), bookmark)
 	if err != nil || result.JournalErr != nil || !result.Gap || !result.CaughtUp || result.Bookmark.Cursor != "other" {
 		t.Fatalf("skipped damaged file kept a lost overlap from rereading: %+v %v", result, err)
+	}
+}
+
+// A skipped file that changed after the bookmark entry, or cannot be
+// checked, may hold records the read missed. The poll is then unknown, but
+// the bookmark still moves on.
+func TestLocalProbeSkippedFileMayHoldUnreadRecords(t *testing.T) {
+	const reason = "journal skipped a damaged file that may hold unread records"
+	anchor := journalLine(t, "saved", "overlap", strconv.Itoa(anchorTime))
+	record, err := decodeRecord([]byte(anchor))
+	if err != nil {
+		t.Fatal(err)
+	}
+	older := time.UnixMicro(anchorTime).Add(-time.Hour)
+	newer := time.UnixMicro(anchorTime).Add(time.Second)
+	untimed := record.bookmark()
+	untimed.TimeUS = 0
+	for _, tc := range []struct {
+		name          string
+		archived, usr time.Time
+		bookmark      Bookmark
+		unread        bool
+	}{
+		{"both_older", older, older, record.bookmark(), false},
+		{"first_newer", newer, older, record.bookmark(), true},
+		{"second_newer", older, newer, record.bookmark(), true},
+		{"second_missing", older, time.Time{}, record.bookmark(), true},
+		{"bookmark_without_time", older, older, untimed, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := testLocalProbe(t, skipNotices(t, tc.archived, tc.usr)+"cat <<'JOURNAL'\n"+anchor+journalLine(t, "next", "new entry", "1792397610000000")+"JOURNAL\n")
+			result, err := p.Read(t.Context(), tc.bookmark)
+			if err != nil || result.JournalErr != nil || result.Gap || !result.CaughtUp || len(result.Records) != 1 || result.Bookmark.Cursor != "next" {
+				t.Fatalf("skipped damaged file stopped the read: %+v %v", result, err)
+			}
+			want := ""
+			if tc.unread {
+				want = reason
+			}
+			if result.Unread != tc.unread || result.unknownReason() != want {
+				t.Fatalf("unread = %v reason = %q, want %v %q", result.Unread, result.unknownReason(), tc.unread, want)
+			}
+			if !tc.unread {
+				return
+			}
+			// The incomplete poll restarts recovery confirmation and still
+			// moves the bookmark.
+			e, s := testEngine()
+			at := time.Now()
+			advance(t, &e, &s, healthyProbe(at, 0), at)
+			at = at.Add(10 * time.Second)
+			impact := healthyProbe(at, 1920000)
+			impact.Records = []Record{{Cursor: "impact", Key: "impact", TimeUS: at.UnixMicro(), Message: "warning: Buffer empty"}}
+			advance(t, &e, &s, impact, at)
+			at = at.Add(10 * time.Second)
+			advance(t, &e, &s, healthyProbe(at, 2*1920000), at)
+			if s.Incident.ID == 0 || s.Incident.CleanSince.IsZero() {
+				t.Fatalf("recovery confirmation did not start: %+v", s.Incident)
+			}
+			at = at.Add(10 * time.Second)
+			probe := healthyProbe(at, 3*1920000)
+			probe.journalRead = result.journalRead
+			advance(t, &e, &s, probe, at)
+			if probe.Reason != reason || s.observing() || !s.Incident.CleanSince.IsZero() || s.Bookmark != result.Bookmark {
+				t.Fatalf("unread skipped file counted as current: reason=%q state=%+v", probe.Reason, s)
+			}
+		})
 	}
 }
 
@@ -343,7 +446,7 @@ exit 0
 			}
 			want, records := Bookmark{}, 0
 			if tc.anchor || tc.arrives {
-				want = Bookmark{Cursor: record.Cursor, Key: record.Key}
+				want = record.bookmark()
 			}
 			if tc.arrives {
 				records = 1
