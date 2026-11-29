@@ -56,11 +56,8 @@ cursor export command when journal impact records are available; records remain
 in journald and depend on its retention and persistence.
 Installation is optional and manual:
 `install.sh` does not install it. Start in preview mode
-before enabling real mail. The example service restarts only the watchdog on failure,
-with a ten-second delay and at most three starts within five minutes. Normal stops
-are not restarted. If the start limit is hit, it stays stopped and the optional
-heartbeat expires; fix the cause, then reset the failed watchdog unit and start it
-again as described in the watchdog guide.
+before enabling real mail. The example service restarts only the watchdog, never
+the decoder; the guide's restart policy section explains its start limit.
 
 # Troubleshooting
 

@@ -97,3 +97,23 @@ func TestConfigStartupGrace(t *testing.T) {
 		})
 	}
 }
+
+// TestConfigExampleKeepsDefaultsInCode guards that the shipped example only sets
+// the operator fields, so defaults live in DefaultConfig alone.
+func TestConfigExampleKeepsDefaultsInCode(t *testing.T) {
+	t.Parallel()
+	example, err := os.ReadFile(filepath.Join("..", "..", "deploy", "micrompx-watchdog.example.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := LoadConfig(privateConfig(t, string(example)))
+	if err != nil {
+		t.Fatalf("example config does not load: %v", err)
+	}
+	want := DefaultConfig()
+	want.Site = "Example transmitter"
+	want.EmailFile = "/etc/micrompx-watchdog/m365.json"
+	if cfg != want {
+		t.Fatalf("example config = %+v, want defaults plus operator fields %+v", cfg, want)
+	}
+}
