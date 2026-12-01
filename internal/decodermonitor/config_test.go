@@ -110,13 +110,11 @@ func TestConfigExampleKeepsDefaultsInCode(t *testing.T) {
 	if err := json.Unmarshal(example, &keys); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{
-		"pcm_status", "state_dir", "poll_seconds", "startup_grace_seconds", "recovery_seconds",
-		"reminder_seconds", "unknown_seconds", "critical_count", "critical_window_seconds", "stalled_checks",
-	} {
-		if _, ok := keys[key]; ok {
-			t.Errorf("example sets %q; its default belongs in DefaultConfig", key)
-		}
+	for _, key := range []string{"site", "email_file", "send_mail", "heartbeat_url"} {
+		delete(keys, key)
+	}
+	if len(keys) != 0 {
+		t.Errorf("example sets defaults that belong in DefaultConfig: %v", keys)
 	}
 }
 
