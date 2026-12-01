@@ -276,18 +276,13 @@ func TestEngineFaultsAndMissingTelemetry(t *testing.T) {
 	}
 }
 
-// A PCM held by another process is unobserved in every owned state, while the
-// same states held by the decoder, and a closed PCM, still confirm a fault.
+// A PCM held by another process is unobserved in every owned state. The same
+// states held by the decoder, and a closed PCM, are fault rows in
+// TestEngineFaultsAndMissingTelemetry.
 func TestEngineForeignPCMOwnerIsUnknown(t *testing.T) {
-	for _, tc := range []struct {
-		name, state string
-		owner       int
-		fault       string
-	}{
-		{"foreign_xrun", "XRUN", 200, ""},
-		{"foreign_prepared", "PREPARED", 200, ""},
-		{"decoder_xrun", "XRUN", 100, "playback PCM is not running (XRUN)"},
-		{"closed", "closed", 0, "playback PCM is not running (closed)"},
+	for _, tc := range []struct{ name, state string }{
+		{"foreign_xrun", "XRUN"},
+		{"foreign_prepared", "PREPARED"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -295,22 +290,18 @@ func TestEngineForeignPCMOwnerIsUnknown(t *testing.T) {
 			at := time.Now()
 			for i := range 3 {
 				p := healthyProbe(at, uint64(i)*1920000)
-				p.PCM.State, p.PCM.Owner = tc.state, tc.owner
+				p.PCM.State, p.PCM.Owner = tc.state, 200
 				advance(t, &e, &s, p, at)
 				if i == 0 && s.Incident.ID != 0 {
 					t.Fatalf("first poll skipped fault confirmation: %+v", s.Incident)
 				}
-				if tc.fault == "" && p.Reason != "playback PCM owner PID 200 differs from decoder MainPID 100" {
+				if p.Reason != "playback PCM owner PID 200 differs from decoder MainPID 100" {
 					t.Fatalf("poll %d reason = %q", i, p.Reason)
 				}
 				at = at.Add(10 * time.Second)
 			}
-			if tc.fault == "" {
-				if s.Incident.ID != 0 || len(s.Outbox) != 0 || s.observing() {
-					t.Fatalf("foreign PCM state became a fault or health: %+v", s)
-				}
-			} else if s.Incident.Reason != tc.fault || s.Incident.Severity != "critical" {
-				t.Fatalf("decoder PCM fault not confirmed: %+v", s.Incident)
+			if s.Incident.ID != 0 || len(s.Outbox) != 0 || s.observing() {
+				t.Fatalf("foreign PCM state became a fault or health: %+v", s)
 			}
 		})
 	}
@@ -662,12 +653,17 @@ func TestEngineGapRereadCountsStarvationOnce(t *testing.T) {
 	p := healthyProbe(at, 0)
 	p.Records = records
 	advance(t, &e, &s, p, at)
-	// The next poll lost continuity and re-reads the same records.
+	// The next poll lost continuity and re-reads the same records; the
+	// completed re-read has caught up.
 	at = at.Add(10 * time.Second)
 	p = healthyProbe(at, 1920000)
-	p.Records = records
+	p.Records, p.Gap = records, true
 	advance(t, &e, &s, p, at)
-	if s.Incident.Severity != "warning" || len(s.Recent) != 2 {
+	if p.Reason != "journal continuity lost; missing history cannot be reconstructed" {
+		t.Fatalf("gap re-read reason = %q", p.Reason)
+	}
+	if s.Incident.Severity != "warning" || len(s.Recent) != 2 ||
+		s.Recent[0].UnixMicro() != records[0].TimeUS || s.Recent[1].UnixMicro() != records[1].TimeUS {
 		t.Fatalf("re-read records were counted twice: %+v recent=%v", s.Incident, s.Recent)
 	}
 }

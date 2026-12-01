@@ -211,7 +211,7 @@ func TestRetryAfterPersistsAcrossRestart(t *testing.T) {
 	}
 }
 
-func TestEmailConfigAndCheckModeStayOffline(t *testing.T) {
+func TestNewMailSenderBuildsAndValidatesEmailConfig(t *testing.T) {
 	t.Parallel()
 	config := testEmail()
 	data, err := json.Marshal(config) //nolint:gosec // Serialize only fake fixture credentials to a private temporary config.

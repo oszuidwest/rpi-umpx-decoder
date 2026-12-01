@@ -4,8 +4,10 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"net/http"
 	"os"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 )
 
@@ -29,11 +31,31 @@ func TestCLIHelpAndUsage(t *testing.T) {
 	}
 }
 
+type countingTransport struct{ requests atomic.Int32 }
+
+func (c *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	c.requests.Add(1)
+	return nil, errors.New("check mode must stay offline")
+}
+
+// Check mode builds a real Graph sender with mail enabled and a heartbeat URL,
+// so any token, sendMail or heartbeat request shows up on the default transport.
+// Not parallel: it swaps http.DefaultTransport.
 func TestCLICheckHasNoStateOrMailSideEffects(t *testing.T) {
-	t.Parallel()
+	transport := &countingTransport{}
+	previous := http.DefaultTransport
+	http.DefaultTransport = transport
+	t.Cleanup(func() { http.DefaultTransport = previous })
 	dir := t.TempDir()
+	email := filepath.Join(dir, "email.json")
+	credentials := `{"tenant_id":"00000000-0000-0000-0000-000000000001","client_id":"00000000-0000-0000-0000-000000000002",` +
+		`"client_secret":"fixture-not-a-real-secret","from_address":"sender@example.invalid","recipients":"one@example.invalid"}`
+	if err := os.WriteFile(email, []byte(credentials), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	path := filepath.Join(dir, "config.json")
-	data := `{"site":"Test transmitter", "state_dir":"` + filepath.ToSlash(filepath.Join(dir, "state")) + `"}`
+	data := `{"site":"Test transmitter", "state_dir":"` + filepath.ToSlash(filepath.Join(dir, "state")) + `",` +
+		`"send_mail":true, "email_file":"` + filepath.ToSlash(email) + `", "heartbeat_url":"https://heartbeat.example.invalid"}`
 	if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -49,5 +71,8 @@ func TestCLICheckHasNoStateOrMailSideEffects(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "state")); !os.IsNotExist(err) {
 		t.Fatal("check mode touched state")
+	}
+	if n := transport.requests.Load(); n != 0 {
+		t.Fatalf("check mode made %d HTTP requests", n)
 	}
 }
