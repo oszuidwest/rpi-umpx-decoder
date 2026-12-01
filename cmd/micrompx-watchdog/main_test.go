@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"sync/atomic"
 	"testing"
 )
 
@@ -31,10 +30,10 @@ func TestCLIHelpAndUsage(t *testing.T) {
 	}
 }
 
-type countingTransport struct{ requests atomic.Int32 }
+type offlineTransport struct{ t *testing.T }
 
-func (c *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {
-	c.requests.Add(1)
+func (c offlineTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	c.t.Error("check mode made an HTTP request")
 	return nil, errors.New("check mode must stay offline")
 }
 
@@ -42,9 +41,8 @@ func (c *countingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 // so any token, sendMail or heartbeat request shows up on the default transport.
 // Not parallel: it swaps http.DefaultTransport.
 func TestCLICheckHasNoStateOrMailSideEffects(t *testing.T) {
-	transport := &countingTransport{}
 	previous := http.DefaultTransport
-	http.DefaultTransport = transport
+	http.DefaultTransport = offlineTransport{t}
 	t.Cleanup(func() { http.DefaultTransport = previous })
 	dir := t.TempDir()
 	email := filepath.Join(dir, "email.json")
@@ -71,8 +69,5 @@ func TestCLICheckHasNoStateOrMailSideEffects(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "state")); !os.IsNotExist(err) {
 		t.Fatal("check mode touched state")
-	}
-	if n := transport.requests.Load(); n != 0 {
-		t.Fatalf("check mode made %d HTTP requests", n)
 	}
 }
