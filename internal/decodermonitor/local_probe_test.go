@@ -199,14 +199,28 @@ func TestLocalProbeBatchesKeepUnreadSkippedFile(t *testing.T) {
 	}
 }
 
-// A deadline during a later batch keeps the batches already read.
+// When the poll's context ends during a later batch, as at its deadline, the
+// batches already read are kept. The fake marks the start of the second
+// batch and the context ends right then, instead of at a fixed deadline.
 func TestLocalProbeDeadlineKeepsEarlierBatches(t *testing.T) {
 	journal, bookmark := writeBacklog(t, 2*maxRecords)
-	p := testLocalProbe(t, `case "$*" in *--cursor=c0*) ;; *) exec sleep 30 ;; esac
+	started := filepath.Join(t.TempDir(), "started")
+	p := testLocalProbe(t, `case "$*" in *--cursor=c0*) ;; *) : > '`+started+`'; exec sleep 30 ;; esac
 `+journal)
-	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
+	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
+	go func() {
+		for ctx.Err() == nil {
+			if _, err := os.Stat(started); err == nil {
+				cancel()
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}()
 	result, err := p.Read(ctx, bookmark)
+	if ctx.Err() == nil {
+		t.Fatal("the second batch never started")
+	}
 	if err != nil || result.JournalErr != nil || result.Gap || result.CaughtUp || len(result.Records) != maxRecords || result.Bookmark.Cursor != "c"+strconv.Itoa(maxRecords) {
 		t.Fatalf("deadline lost the first batch: records=%d caught_up=%v gap=%v bookmark=%v err=%v %v", len(result.Records), result.CaughtUp, result.Gap, result.Bookmark.Cursor, result.JournalErr, err)
 	}
