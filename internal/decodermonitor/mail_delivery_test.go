@@ -46,38 +46,35 @@ func rejectingSender(t *testing.T, endpoint string, status int, reject *bool, ac
 }
 
 func TestMessageRejectionDeadLettersAndRestart(t *testing.T) {
-	for _, status := range []int{400} {
-		t.Run(fmt.Sprintf("sendMail/%d", status), func(t *testing.T) {
-			t.Parallel()
-			cfg, store := testStore(t)
-			cfg.SendMail = true
-			at := time.Now()
-			mail := Mail{ID: 1, Subject: "rejected", Body: "incident details", IncidentID: 7, Created: at}
-			if err := store.Update(func(s *State) error {
-				s.Outbox = []Mail{mail, {ID: 2, Subject: "next", Created: at}}
-				s.NextID = 100
-				return nil
-			}); err != nil {
-				t.Fatal(err)
-			}
-			reject, accepted := true, 0
-			runner := Runner{Config: cfg, Store: store, Sender: rejectingSender(t, "sendMail", status, &reject, &accepted, "next")}
-			at = rejectUntilDeadLetter(t, &runner, at)
-			restartMailRunner(t, &runner)
-			checkDeadLetter(t, &runner, &mail, status, at)
-			reject = false
-			if err := runner.deliver(t.Context(), at); err != nil {
-				t.Fatal(err)
-			}
-			if !runner.ready(at) || accepted != 1 {
-				t.Fatal("next mail was not accepted after the dead letter")
-			}
-			restartMailRunner(t, &runner)
-			s, err := runner.Store.Snapshot()
-			if err != nil || len(s.Outbox) != 0 || len(s.DeadLetters) != 1 {
-				t.Fatalf("acceptance not durable: %+v %v", s, err)
-			}
-		})
+	t.Parallel()
+	const status = 400
+	cfg, store := testStore(t)
+	cfg.SendMail = true
+	at := time.Now()
+	mail := Mail{ID: 1, Subject: "rejected", Body: "incident details", IncidentID: 7, Created: at}
+	if err := store.Update(func(s *State) error {
+		s.Outbox = []Mail{mail, {ID: 2, Subject: "next", Created: at}}
+		s.NextID = 100
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	reject, accepted := true, 0
+	runner := Runner{Config: cfg, Store: store, Sender: rejectingSender(t, "sendMail", status, &reject, &accepted, "next")}
+	at = rejectUntilDeadLetter(t, &runner, at)
+	restartMailRunner(t, &runner)
+	checkDeadLetter(t, &runner, &mail, status, at)
+	reject = false
+	if err := runner.deliver(t.Context(), at); err != nil {
+		t.Fatal(err)
+	}
+	if !runner.ready(at) || accepted != 1 {
+		t.Fatal("next mail was not accepted after the dead letter")
+	}
+	restartMailRunner(t, &runner)
+	s, err := runner.Store.Snapshot()
+	if err != nil || len(s.Outbox) != 0 || len(s.DeadLetters) != 1 {
+		t.Fatalf("acceptance not durable: %+v %v", s, err)
 	}
 }
 

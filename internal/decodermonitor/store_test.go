@@ -42,21 +42,15 @@ func reopenStore(t *testing.T, cfg *Config, s *Store) *Store {
 	return reopened
 }
 
-func TestStoreAtomicStateAndRestart(t *testing.T) {
+// State surviving a restart is covered by TestStoreStrictRoundTrip.
+func TestStoreLockAndPrivateState(t *testing.T) {
 	t.Parallel()
 	cfg, store := testStore(t)
 	if second, err := OpenStore(&cfg); err == nil {
 		_ = second.Close()
 		t.Fatal("two watchdogs own the same state")
 	}
-	at := time.Now()
-	if err := store.Update(func(s *State) error {
-		s.Bookmark = Bookmark{Cursor: "saved", Key: "proof"}
-		s.Incident = Incident{ID: 1, Severity: "critical"}
-		s.Outbox = []Mail{{ID: 2, Subject: "pending", Created: at}}
-		s.NextID = 100
-		return nil
-	}); err != nil {
+	if err := store.Update(func(s *State) error { s.Bookmark.Cursor = "saved"; return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if err := store.Update(func(_ *State) error { return nil }); err != nil {
@@ -65,10 +59,6 @@ func TestStoreAtomicStateAndRestart(t *testing.T) {
 	path := filepath.Join(cfg.StateDir, "state.json")
 	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o600 {
 		t.Fatalf("non-private state: %s %v", path, err)
-	}
-	s, err := reopenStore(t, &cfg, store).Snapshot()
-	if err != nil || s.Bookmark.Cursor != "saved" || s.Incident.Severity != "critical" || len(s.Outbox) != 1 {
-		t.Fatalf("state lost on restart: %+v %v", s, err)
 	}
 }
 
@@ -163,20 +153,11 @@ func TestStoreSkipsUnchangedStateAndKeepsBaselineInMemory(t *testing.T) {
 	}
 }
 
-func TestStoreCorruptionAndSymlinkFailClosed(t *testing.T) {
+// An unsupported version is a row of TestStoreRejectsInconsistentState.
+func TestStoreSymlinkFailsClosed(t *testing.T) {
 	t.Parallel()
 	cfg, store := testStore(t)
 	if err := store.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(cfg.StateDir, "state.json"), []byte(`{"version":99}`), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if s, err := OpenStore(&cfg); err == nil {
-		_ = s.Close()
-		t.Fatal("corrupt state silently discarded")
-	}
-	if err := os.Remove(filepath.Join(cfg.StateDir, "state.json")); err != nil {
 		t.Fatal(err)
 	}
 	outside := filepath.Join(t.TempDir(), "outside.json")
@@ -409,6 +390,7 @@ func TestStoreRejectsInconsistentState(t *testing.T) {
 		{"next_id_below_dead_letter", "next_id 0 is below mail id 1", func(s *State) { s.NextID, s.Outbox, s.Incident = 0, nil, Incident{} }},
 		{"next_id_below_incident", "next_id 3 is below incident id 4", func(s *State) { s.Incident.ID = 4 }},
 		{"version", "unsupported version 2", func(s *State) { s.Version = 2 }},
+		{"future_version", "unsupported version 99", func(s *State) { s.Version = 99 }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()

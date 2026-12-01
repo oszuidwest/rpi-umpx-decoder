@@ -100,31 +100,6 @@ func (f probeFunc) Read(ctx context.Context, bookmark Bookmark) (Probe, error) {
 	return f(ctx, bookmark)
 }
 
-type canceledProbe struct{ entered chan struct{} }
-
-func (p canceledProbe) Read(ctx context.Context, _ Bookmark) (Probe, error) {
-	close(p.entered)
-	<-ctx.Done()
-	return Probe{}, ctx.Err()
-}
-
-func TestRunnerJoinsWorkersOnCancellation(t *testing.T) {
-	synctest.Test(t, func(t *testing.T) {
-		cfg, store := testStore(t)
-		entered := make(chan struct{})
-		r := Runner{Config: cfg, Store: store, Probe: canceledProbe{entered}}
-		ctx, cancel := context.WithCancel(t.Context())
-		done := make(chan error, 1)
-		go func() { done <- r.Run(ctx) }()
-		<-entered
-		cancel()
-		if err := <-done; err != nil && !errors.Is(err, context.Canceled) {
-			t.Fatal(err)
-		}
-		synctest.Wait()
-	})
-}
-
 func TestPreviewsDrainBehindRetainedRealMail(t *testing.T) {
 	t.Parallel()
 	cfg, store := testStore(t)

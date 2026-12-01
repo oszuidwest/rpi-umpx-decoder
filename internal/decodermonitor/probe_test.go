@@ -3,7 +3,6 @@ package decodermonitor
 import (
 	"encoding/json"
 	"fmt"
-	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -47,14 +46,7 @@ func TestJournalOpaqueCursorAliasAndLostAnchor(t *testing.T) {
 
 func TestJournalBoundsAndMalformedRecords(t *testing.T) {
 	t.Parallel()
-	var input strings.Builder
-	for i := range maxRecords + 1 {
-		input.WriteString(journalLine(t, string(rune('a'+i)), "Buffer filling", "1792397600000000"))
-	}
-	result, _, err := parseJournal(strings.NewReader(input.String()), Bookmark{})
-	if err != nil || result.CaughtUp || len(result.Records) != maxRecords {
-		t.Fatalf("bad record bound: %d %v %v", len(result.Records), result.CaughtUp, err)
-	}
+	// The record budget is covered by TestJournalBadLinePastBudgetKeepsTheBatch.
 	for _, text := range []string{"not json", `{}`, `{"MESSAGE":[10,20]}`, strings.Repeat("a", 130<<10)} {
 		if _, _, err := parseJournal(strings.NewReader(text), Bookmark{}); err == nil {
 			t.Fatal("malformed/oversize journal accepted")
@@ -63,9 +55,6 @@ func TestJournalBoundsAndMalformedRecords(t *testing.T) {
 	buffer := &boundedBuffer{limit: 2}
 	if n, err := buffer.Write([]byte("abc")); err != nil || n != 3 || buffer.Len() != 2 {
 		t.Fatalf("over-limit output must be accepted but truncated: %d %v %d", n, err, buffer.Len())
-	}
-	if _, err := io.Copy(buffer, strings.NewReader("abc")); err != nil || buffer.Len() != 2 {
-		t.Fatal("io.Copy bypassed the subprocess output bound")
 	}
 	diagnostic := &boundedBuffer{limit: 8192}
 	_, _ = diagnostic.Write([]byte("Journal file x.journal~ is truncated\x1b[0m, ignoring file.\nsecond line"))

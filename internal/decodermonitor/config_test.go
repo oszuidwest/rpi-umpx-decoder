@@ -1,6 +1,7 @@
 package decodermonitor
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
@@ -104,6 +105,18 @@ func TestConfigExampleKeepsDefaultsInCode(t *testing.T) {
 	want.EmailFile = "/etc/micrompx-watchdog/m365.json"
 	if cfg != want {
 		t.Fatalf("example config = %+v, want defaults plus operator fields %+v", cfg, want)
+	}
+	var keys map[string]json.RawMessage
+	if err := json.Unmarshal(example, &keys); err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{
+		"pcm_status", "state_dir", "poll_seconds", "startup_grace_seconds", "recovery_seconds",
+		"reminder_seconds", "unknown_seconds", "critical_count", "critical_window_seconds", "stalled_checks",
+	} {
+		if _, ok := keys[key]; ok {
+			t.Errorf("example sets %q; its default belongs in DefaultConfig", key)
+		}
 	}
 }
 
