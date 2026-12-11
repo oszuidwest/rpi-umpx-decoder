@@ -48,7 +48,6 @@ type Record struct {
 	Key     string
 	TimeUS  int64
 	Message string
-	PID     int // _PID of the logging process
 	// Incomplete marks a null MESSAGE: journalctl prints null for a field
 	// over 4096 bytes, so the text cannot be checked for impact.
 	Incomplete bool
@@ -343,10 +342,10 @@ func (p *LocalProbe) readJournal(ctx context.Context, bookmark Bookmark) (journa
 func (p *LocalProbe) journalctl(ctx context.Context, bookmark Bookmark, position ...string) (journalRead, error) {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	// Only MESSAGE, _PID and the identity fields journalctl always adds keeps
-	// lines and batches small and the fingerprint independent of other fields.
+	// Only MESSAGE plus the identity fields journalctl always adds keeps lines
+	// and batches small and the fingerprint independent of other fields.
 	// Without --all, a field over 4096 bytes is printed as null.
-	args := append([]string{"--unit=micrompx.service", "--no-pager", "--quiet", "--output=json", "--output-fields=MESSAGE,_PID"}, position...)
+	args := append([]string{"--unit=micrompx.service", "--no-pager", "--quiet", "--output=json", "--output-fields=MESSAGE"}, position...)
 	cmd := exec.CommandContext(ctx, cmp.Or(p.journalctlPath, "/usr/bin/journalctl"), args...) //nolint:gosec // Private test override; production uses the fixed absolute path.
 	cmd.WaitDelay = time.Second
 	stderr := &boundedBuffer{limit: 8192}
@@ -491,7 +490,6 @@ func decodeRecord(line []byte) (Record, error) {
 	text := func(key string) string { value, _ := fields[key].(string); return value }
 	message, hasMessage := fields["MESSAGE"]
 	record := Record{Cursor: text("__CURSOR"), Message: journalText(message), Incomplete: hasMessage && message == nil}
-	record.PID, _ = strconv.Atoi(text("_PID"))
 	var err error
 	record.TimeUS, err = strconv.ParseInt(text("__REALTIME_TIMESTAMP"), 10, 64)
 	if err != nil || record.TimeUS <= 0 || record.Cursor == "" || text("_BOOT_ID") == "" {

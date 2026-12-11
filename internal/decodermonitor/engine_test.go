@@ -721,7 +721,6 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 		at := start.Add(time.Duration(i) * 10 * time.Second)
 		frame += 1920000
 		p := healthyProbe(at, frame)
-		p.MainPID, p.PCM.Owner = 703, 703
 		for len(journal.Records) > 0 && journal.Records[0].TimeUS <= at.UnixMicro() {
 			p.Records = append(p.Records, journal.Records[0])
 			journal.Records = journal.Records[1:]
@@ -730,16 +729,16 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 		advance(t, &e, &s, p, at)
 	}
 	poll(0)
-	poll(1, Record{TimeUS: start.Add(5 * time.Second).UnixMicro(), PID: 703, Message: "critical: Packet buffer full... ignoring packet 1"})
-	poll(2, Record{TimeUS: start.Add(15 * time.Second).UnixMicro(), PID: 703, Message: "warning: Received out of range packet 1, but playback timestamp is 2, accepting"})
+	poll(1, Record{TimeUS: start.Add(5 * time.Second).UnixMicro(), Message: "critical: Packet buffer full... ignoring packet 1"})
+	poll(2, Record{TimeUS: start.Add(15 * time.Second).UnixMicro(), Message: "warning: Received out of range packet 1, but playback timestamp is 2, accepting"})
 	poll(3)
 	if s.Incident.ID != 0 {
 		t.Fatalf("polls with decode errors that do not follow each other opened an incident: %+v", s.Incident)
 	}
 	poll(4)
 	// One confirmed poll of decode errors and the backup start, which does not count toward critical.
-	if s.Incident.Records != 2 || s.Incident.Severity != "warning" || s.BackupPID != 703 {
-		t.Fatalf("decode errors or backup file not reported: %+v backup=%d", s.Incident, s.BackupPID)
+	if s.Incident.Records != 2 || s.Incident.Severity != "warning" || !s.Backup {
+		t.Fatalf("decode errors or backup file not reported: %+v backup=%v", s.Incident, s.Backup)
 	}
 	// The backup file keeps the incident open without new impact records.
 	for i := 5; i <= 12; i++ {
@@ -748,10 +747,15 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 	if s.Incident.Severity != "critical" {
 		t.Fatalf("incident not critical or recovered while the backup file played: %q", subjects(&s))
 	}
-	poll(13, Record{TimeUS: start.Add(125 * time.Second).UnixMicro(), PID: 703, Message: "info: Stopped backup file player"})
-	for i := 14; i <= 20; i++ {
+	poll(13, Record{TimeUS: start.Add(125 * time.Second).UnixMicro(), Message: "info: Stopped backup file player"})
+	// The clean interval starts at the poll that saw the stop.
+	for i := 14; i <= 18; i++ {
 		poll(i)
 	}
+	if s.Incident.ID == 0 {
+		t.Fatal("incident recovered before a full clean interval after the backup file stopped")
+	}
+	poll(19)
 	if got := subjects(&s); s.Incident.ID != 0 || !strings.HasPrefix(got[len(got)-1], "[RECOVERY]") {
 		t.Fatalf("incident did not recover after the backup file stopped: %q", got)
 	}
@@ -766,16 +770,22 @@ func TestEngineMatchesEachDecodeError(t *testing.T) {
 	}
 }
 
-// A backup start read from a backlog that may still hold its stop is not live impact.
+// A backup start read from a backlog that may still hold its stop is not live
+// impact, and a polling gap forgets it.
 func TestEngineBacklogBackupStartIsNotLive(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine()
 	at := time.Now()
 	e.Started = at
 	p := healthyProbe(at, 0)
-	p.CaughtUp, p.Records = false, []Record{{TimeUS: at.Add(-time.Hour).UnixMicro(), PID: 100, Message: "info: Started backup file player"}}
+	p.CaughtUp, p.Records = false, []Record{{TimeUS: at.Add(-time.Hour).UnixMicro(), Message: "info: Started backup file player"}}
 	advance(t, &e, &s, p, at)
 	if !s.Incident.Historical || len(s.Outbox) != 0 {
 		t.Fatalf("a backlog backup start became live: %+v %q", s.Incident, subjects(&s))
+	}
+	at = at.Add(time.Minute)
+	advance(t, &e, &s, healthyProbe(at, 1920000), at)
+	if s.Backup || !s.Incident.Historical {
+		t.Fatalf("a polling gap kept the backup file playing: %+v", s.Incident)
 	}
 }

@@ -92,8 +92,8 @@ type State struct {
 	LastPID         int         `json:"-"`
 	Stalled         int         `json:"-"`
 	ExplicitFaults  int         `json:"-"`
-	DecodeErrors    bool        `json:"-"`                   // the previous poll had decode errors
-	BackupPID       int         `json:"backup_pid,omitzero"` // decoder that plays its backup file
+	DecodeErrors    bool        `json:"-"` // the previous poll had decode errors
+	Backup          bool        `json:"-"` // the decoder is playing its backup file
 	NotHealthySince time.Time   `json:"-"`
 	Restarts        []time.Time `json:"-"` // observed decoder restarts within critical_window_seconds
 	Recent          []time.Time `json:"recent"`
@@ -174,7 +174,7 @@ func (e *Engine) Step(s *State, p *Probe, now time.Time) error {
 	if !continuous {
 		// A restart, a polling gap or Failed starts a fresh session. Its
 		// recovery clock restarts too, because impact or unknown always runs.
-		s.Stalled, s.ExplicitFaults, s.DecodeErrors, s.NotHealthySince = 0, 0, false, time.Time{}
+		s.Stalled, s.ExplicitFaults, s.DecodeErrors, s.Backup, s.NotHealthySince = 0, 0, false, false, time.Time{}
 	}
 	e.observeService(s, p, now, continuous)
 	p.Reason = p.unknownReason()
@@ -237,6 +237,7 @@ func (e *Engine) observeService(s *State, p *Probe, now time.Time, continuous bo
 	if continuous && s.LastPID > 0 && p.Active != "unknown" && p.MainPID != s.LastPID {
 		// A crash loop can reach RUNNING between restarts, so repeated restarts
 		// escalate like repeated buffer starvation.
+		s.Backup = false
 		s.Restarts = append(e.inWindow(s.Restarts, now), now)
 		if len(s.Restarts) >= e.Config.CriticalCount {
 			e.impact(s, now, "critical", fmt.Sprintf("decoder service restarting repeatedly (%d restarts within %s, latest MainPID %d → %d)", len(s.Restarts), seconds(e.Config.CriticalWindowSecs), s.LastPID, p.MainPID), false)
@@ -326,7 +327,7 @@ func isDecodeError(message string) bool {
 	return slices.ContainsFunc(decodeErrors, func(m string) bool { return strings.Contains(message, m) })
 }
 
-const backupReason = "decoder is playing its backup file"
+const backupReason = "decoder switched to its backup file"
 
 func (e *Engine) records(s *State, p *Probe, now time.Time) {
 	decoding := false
@@ -342,10 +343,7 @@ func (e *Engine) records(s *State, p *Probe, now time.Time) {
 		e.record(s, record, now)
 	}
 	s.DecodeErrors = decoding
-	if p.Active != "unknown" && p.MainPID != s.BackupPID {
-		s.BackupPID = 0 // the decoder that started the backup file has exited
-	}
-	if s.BackupPID != 0 && p.CaughtUp {
+	if s.Backup && p.CaughtUp {
 		// The backup file plays without further impact records; it is impact
 		// until it stops. A backlog may still hold its stop.
 		e.impact(s, now, "warning", backupReason, false)
@@ -355,10 +353,12 @@ func (e *Engine) records(s *State, p *Probe, now time.Time) {
 func (e *Engine) record(s *State, record Record, now time.Time) {
 	switch {
 	case strings.Contains(record.Message, "Started backup file player"):
-		s.BackupPID = record.PID
+		s.Backup = true
 		e.journalImpact(s, record, now, backupReason, false)
 	case strings.Contains(record.Message, "Stopped backup file player"):
-		s.BackupPID = 0
+		// The stop is impact too, so the clean interval starts after it.
+		s.Backup = false
+		e.journalImpact(s, record, now, backupReason, false)
 	}
 	starvation := strings.Contains(record.Message, "Buffer empty")
 	impact := starvation
