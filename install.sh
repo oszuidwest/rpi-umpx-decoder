@@ -194,14 +194,15 @@ chown -R micrompx:micrompx "$RAMDISK_PATH"
 echo -e "${GREEN}✓ Logs linked to RAM disk${NC}"
 
 # Clean logs to save space on the RAM disk (MicroMPX does this every 30 days)
-LOGS_CRONJOB="0 0 * * * find -L '$LOG_DIR' -type f -mtime +${LOG_RETENTION_DAYS} -exec rm {} \;"
+# Walk the RAM disk itself and never follow links: it is world-writable and this runs as root
+LOGS_CRONJOB="0 0 * * * find '$RAMDISK_PATH' -type f -mtime +${LOG_RETENTION_DAYS} -delete"
 echo -e "${BLUE}►► Setting up log file deletion cronjob...${NC}"
 # Check if the crontab exists for the current user, create one if not
 if ! crontab -l 2>/dev/null; then
   echo "" | crontab -
 fi
-# Remove any existing log cleanup jobs first
-crontab -l 2>/dev/null | grep -v "find -L '$LOG_DIR'" | crontab -
+# Remove any existing log cleanup jobs first, including the old find -L form
+crontab -l 2>/dev/null | grep -vF -e "find -L '$LOG_DIR'" -e "find '$RAMDISK_PATH'" | crontab -
 # Add the new cron job
 (crontab -l 2>/dev/null; echo "$LOGS_CRONJOB") | crontab -
 echo -e "${GREEN}✓ Log cleanup scheduled (${LOG_RETENTION_DAYS} day retention)${NC}"
