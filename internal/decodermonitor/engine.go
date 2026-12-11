@@ -92,7 +92,7 @@ type State struct {
 	LastPID         int         `json:"-"`
 	Stalled         int         `json:"-"`
 	ExplicitFaults  int         `json:"-"`
-	DecodeErrors    int         `json:"-"`                    // consecutive polls with decode errors
+	DecodeErrors    bool        `json:"-"`                    // the previous poll had decode errors
 	BackupPID       int         `json:"backup_pid,omitempty"` // decoder that plays its backup file
 	NotHealthySince time.Time   `json:"-"`
 	Restarts        []time.Time `json:"-"` // observed decoder restarts within critical_window_seconds
@@ -174,7 +174,7 @@ func (e *Engine) Step(s *State, p *Probe, now time.Time) error {
 	if !continuous {
 		// A restart, a polling gap or Failed starts a fresh session. Its
 		// recovery clock restarts too, because impact or unknown always runs.
-		s.Stalled, s.ExplicitFaults, s.DecodeErrors, s.NotHealthySince = 0, 0, 0, time.Time{}
+		s.Stalled, s.ExplicitFaults, s.DecodeErrors, s.NotHealthySince = 0, 0, false, time.Time{}
 	}
 	e.observeService(s, p, now, continuous)
 	p.Reason = p.unknownReason()
@@ -314,18 +314,12 @@ func (s *State) confirmFault(p *Probe, fault string, starting bool) string {
 		p.because("decoder starting (" + fault + ")")
 		return ""
 	}
-	if !confirmed(&s.ExplicitFaults) {
+	s.ExplicitFaults = min(s.ExplicitFaults+1, explicitFaultChecks)
+	if s.ExplicitFaults < explicitFaultChecks {
 		p.because(fault + " (awaiting confirmation)")
 		return ""
 	}
 	return fault
-}
-
-// confirmed counts one more consecutive poll with a fault and reports whether
-// that confirms it.
-func confirmed(polls *int) bool {
-	*polls = min(*polls+1, explicitFaultChecks)
-	return *polls == explicitFaultChecks
 }
 
 const backupReason = "decoder is playing its backup file"
@@ -337,15 +331,13 @@ func (e *Engine) records(s *State, p *Probe, now time.Time) {
 		// polls have them. A gap re-read repeats records already counted.
 		if !decoding && !p.Gap && slices.ContainsFunc(decodeErrors, func(m string) bool { return strings.Contains(record.Message, m) }) {
 			decoding = true
-			if confirmed(&s.DecodeErrors) {
+			if s.DecodeErrors {
 				e.journalImpact(s, record, now, "decoder reported decode errors or packet overflow", true)
 			}
 		}
 		e.record(s, record, now)
 	}
-	if !decoding {
-		s.DecodeErrors = 0
-	}
+	s.DecodeErrors = decoding
 	if p.Active != "unknown" && p.MainPID != s.BackupPID {
 		s.BackupPID = 0 // the decoder that started the backup file has exited
 	}

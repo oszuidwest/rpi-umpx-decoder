@@ -148,7 +148,7 @@ func TestEngineIgnoresFECAndZeroSilence(t *testing.T) {
 	for i := 1; i < 120; i++ {
 		now := at.Add(time.Duration(i) * 10 * time.Second)
 		p := healthyProbe(now, uint64(i)*1920000)
-		p.Records = []Record{{TimeUS: now.UnixMicro(), Message: "Recovered packet using FEC"}, {TimeUS: now.UnixMicro(), Message: "0 samples silence played"}}
+		p.Records = []Record{{TimeUS: now.UnixMicro(), Message: "Recovered packet using FEC"}, {TimeUS: now.UnixMicro(), Message: "0 samples silence played"}, {TimeUS: now.UnixMicro(), Message: "Received out of range packet 1, but playback timestamp is 2, accepting"}}
 		advance(t, &e, &s, p, now)
 	}
 	if len(s.Outbox) != 0 || s.Incident.ID != 0 || !s.observing() {
@@ -714,7 +714,7 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, s := testEngine(func(c *Config) { c.RecoverySeconds = 60 })
+	e, s := testEngine(func(c *Config) { c.RecoverySeconds, c.CriticalCount = 60, 2 })
 	start := time.UnixMicro(journal.Records[0].TimeUS).Truncate(10 * time.Second).Add(-20 * time.Second)
 	var frame uint64
 	poll := func(i int, records ...Record) {
@@ -744,8 +744,8 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 	for i := 5; i <= 12; i++ {
 		poll(i)
 	}
-	if s.Incident.ID == 0 {
-		t.Fatalf("incident recovered while the backup file played: %q", subjects(&s))
+	if s.Incident.Severity != "critical" {
+		t.Fatalf("incident not critical or recovered while the backup file played: %q", subjects(&s))
 	}
 	restarted := s
 	at := start.Add(130 * time.Second)

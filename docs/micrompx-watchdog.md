@@ -80,7 +80,7 @@ Only `site` is required in preview mode; omitted values take the defaults in the
 | `heartbeat_url` | empty | Optional private HTTPS heartbeat URL; redirects are not followed |
 | `poll_seconds` | 10 | Poll period, 10–60 seconds; subprocesses have bounded output and deadlines |
 | `startup_grace_seconds` | 60 | Startup grace, 10–600 seconds; see below |
-| `critical_count` / `critical_window_seconds` | 3 / 60 | Buffer-empty records, or separately decoder restarts, within the window that escalate to critical; records are not physical dropout episodes. The window must be at least (`critical_count` - 1) × `poll_seconds` |
+| `critical_count` / `critical_window_seconds` | 3 / 60 | Buffer-empty records plus confirmed decode-error polls, or separately decoder restarts, within the window that escalate to critical; records are not physical dropout episodes. The window must be at least (`critical_count` - 1) × `poll_seconds` |
 | `stalled_checks` | 2 | Consecutive unchanged-pointer comparisons before critical |
 | `recovery_seconds` | 900 | Fresh, continuously observed clean interval before recovery |
 | `reminder_seconds` | 900 | Minimum reminder interval; no additional reminder while this incident already has queued mail |
