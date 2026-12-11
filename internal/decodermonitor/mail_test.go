@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -159,6 +160,25 @@ func TestGraphFailureNamesCodeAndKind(t *testing.T) {
 				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
+	}
+}
+
+// A token body that stalls after the headers reports a timeout, like a
+// stalled request; an oversized one says so.
+func TestGraphTokenBodyTimeout(t *testing.T) {
+	t.Parallel()
+	config := testEmail()
+	client := newGraphSender(&config)
+	for body, want := range map[io.Reader]string{
+		iotest.ErrReader(os.ErrDeadlineExceeded):      "M365 token response unavailable (timeout)",
+		strings.NewReader(strings.Repeat("x", 65537)): "M365 token response oversized",
+	} {
+		client.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(body)}, nil
+		})
+		if err := client.SendMail(t.Context(), "Test", "Body"); err == nil || err.Error() != want {
+			t.Fatalf("got %v, want %q", err, want)
+		}
 	}
 }
 

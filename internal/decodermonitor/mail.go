@@ -194,9 +194,13 @@ func (c *graphSender) token(ctx context.Context) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", rejected(resp, true, time.Now())
 	}
-	data, err := readAtMost(resp.Body, 64<<10)
+	const limit = 64 << 10
+	data, err := readAtMost(resp.Body, limit)
+	if len(data) > limit {
+		return "", fmt.Errorf("M365 token response oversized")
+	}
 	if err != nil {
-		return "", fmt.Errorf("M365 token response unavailable or oversized")
+		return "", fmt.Errorf("M365 token response unavailable (%s)", transportKind(err))
 	}
 	var token struct {
 		AccessToken string `json:"access_token"`
