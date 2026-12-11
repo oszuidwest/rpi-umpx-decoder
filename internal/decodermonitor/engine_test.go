@@ -764,6 +764,18 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 	}
 }
 
+func TestEngineMatchesEachDecodeError(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	for _, message := range []string{"error: Undecipherable code encountered", "error: Decoded 387 samples instead of 816 at packet ts 1", "critical: Packet buffer full... ignoring packet 1", "critical: No space left to store packets for recovery"} {
+		s.DecodeErrors = false
+		e.records(&s, &Probe{journalRead: journalRead{Records: []Record{{Message: message}}}}, time.Now())
+		if !s.DecodeErrors {
+			t.Errorf("%q is not a decode error", message)
+		}
+	}
+}
+
 // Neither records a gap re-read repeats nor a backup start read from a backlog
 // that may still hold its stop is live impact.
 func TestEngineReplayedJournalIsNotLiveImpact(t *testing.T) {

@@ -92,8 +92,8 @@ type State struct {
 	LastPID         int         `json:"-"`
 	Stalled         int         `json:"-"`
 	ExplicitFaults  int         `json:"-"`
-	DecodeErrors    bool        `json:"-"`                    // the previous poll had decode errors
-	BackupPID       int         `json:"backup_pid,omitempty"` // decoder that plays its backup file
+	DecodeErrors    bool        `json:"-"`                   // the previous poll had decode errors
+	BackupPID       int         `json:"backup_pid,omitzero"` // decoder that plays its backup file
 	NotHealthySince time.Time   `json:"-"`
 	Restarts        []time.Time `json:"-"` // observed decoder restarts within critical_window_seconds
 	Recent          []time.Time `json:"recent"`
@@ -358,9 +358,12 @@ func (e *Engine) record(s *State, record Record, now time.Time) {
 	}
 	starvation := strings.Contains(record.Message, "Buffer empty")
 	impact := starvation
-	if match := silenceSamples.FindStringSubmatch(record.Message); len(match) == 2 {
-		n, err := strconv.ParseUint(match[1], 10, 64)
-		impact = impact || (err == nil && n > 0)
+	// The literal check skips the regexp for the bulk of fault-burst lines.
+	if strings.Contains(record.Message, "samples silence played") {
+		if match := silenceSamples.FindStringSubmatch(record.Message); len(match) == 2 {
+			n, err := strconv.ParseUint(match[1], 10, 64)
+			impact = impact || (err == nil && n > 0)
+		}
 	}
 	if impact {
 		e.journalImpact(s, record, now, "decoder reported buffer starvation or inserted silence", starvation)
