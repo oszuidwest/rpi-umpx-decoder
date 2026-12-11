@@ -150,8 +150,6 @@ func writeBacklog(t *testing.T, records int) (journal string, bookmark Bookmark)
 	for i := range records + 1 {
 		data.WriteString(journalLine(t, "c"+strconv.Itoa(i), "Buffer filling", strconv.Itoa(anchorTime+i)))
 	}
-	path := filepath.Join(t.TempDir(), "journal")
-	writeTestFile(t, path, data.String())
 	first, _, _ := strings.Cut(data.String(), "\n")
 	record, err := decodeRecord([]byte(first))
 	if err != nil {
@@ -159,7 +157,8 @@ func writeBacklog(t *testing.T, records int) (journal string, bookmark Bookmark)
 	}
 	// Line n+1 holds cursor cn.
 	return `for a; do case "$a" in --cursor=c*) n=${a#--cursor=c} ;; esac; done
-exec tail -n +$((n+1)) '` + path + `'
+exec tail -n +$((n+1)) <<'JOURNAL'
+` + data.String() + `JOURNAL
 `, record.bookmark()
 }
 
