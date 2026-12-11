@@ -213,8 +213,9 @@ func (c *graphSender) token(ctx context.Context) (string, error) {
 func (c *graphSender) do(req *http.Request) (*http.Response, error) {
 	resp, err := c.client.Do(req)
 	if err != nil {
-		if req.Context().Err() != nil {
-			return nil, req.Context().Err()
+		// Shutdown passes through; a deadline is a timeout like any other.
+		if errors.Is(req.Context().Err(), context.Canceled) {
+			return nil, context.Canceled
 		}
 		// Do not echo upstream/transport errors: OAuth diagnostics can carry secrets.
 		return nil, fmt.Errorf("M365 request failed (%s)", transportKind(err))

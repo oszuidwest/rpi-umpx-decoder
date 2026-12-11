@@ -175,6 +175,11 @@ func TestGraphCancellationIncludesTokenAcquisition(t *testing.T) {
 	if err := client.SendMail(ctx, "Test", "Body"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("token acquisition ignored cancellation: %v", err)
 	}
+	ctx, cancel = context.WithTimeout(t.Context(), 0)
+	defer cancel()
+	if err := client.SendMail(ctx, "Test", "Body"); err == nil || err.Error() != "M365 request failed (timeout)" {
+		t.Fatalf("send deadline not reported as a timeout: %v", err)
+	}
 }
 
 func TestGraphRedirectsNeverForwardCredentials(t *testing.T) {
