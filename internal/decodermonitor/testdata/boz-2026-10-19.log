@@ -1,0 +1,180 @@
+2026-10-19T07:40:40.883489+0200 2026-10-19 07:40:40.806     info: Buffer filling: 99.856857
+2026-10-19T07:42:07.904019+0200 2026-10-19 07:42:07.816     info: Buffer filling: 99.859756
+2026-10-19T07:43:34.926298+0200 2026-10-19 07:43:34.847     info: Buffer filling: 99.897316
+2026-10-19T07:45:01.949827+0200 2026-10-19 07:45:01.895     info: Buffer filling: 99.886475
+2026-10-19T07:46:28.971445+0200 2026-10-19 07:46:28.929     info: Buffer filling: 99.882980
+2026-10-19T07:47:29.255992+0200 2026-10-19 07:47:29.250     info: Recovered 1 blocks
+2026-10-19T07:47:56.091481+0200 2026-10-19 07:47:55.998     info: Buffer filling: 99.876534
+2026-10-19T07:49:23.113038+0200 2026-10-19 07:49:23.027     info: Buffer filling: 99.865051
+2026-10-19T07:50:50.133570+0200 2026-10-19 07:50:50.061     info: Buffer filling: 99.870186
+2026-10-19T07:51:44.310263+0200 2026-10-19 07:51:44.264     info: Recovered 1 blocks
+2026-10-19T07:52:17.155515+0200 2026-10-19 07:52:17.115     info: Buffer filling: 99.848274
+2026-10-19T07:52:21.662721+0200 2026-10-19 07:52:21.642     info: Recovered 1 blocks
+2026-10-19T07:52:44.799178+0200 2026-10-19 07:52:44.759     info: Recovered 1 blocks
+2026-10-19T07:52:50.206737+0200 2026-10-19 07:52:50.179     info: Recovered 1 blocks
+2026-10-19T07:52:54.312205+0200 2026-10-19 07:52:54.277     info: Recovered 1 blocks
+2026-10-19T07:52:56.414749+0200 2026-10-19 07:52:56.315     info: Recovered 1 blocks
+2026-10-19T07:53:44.182313+0200 2026-10-19 07:53:44.135     info: Buffer filling: 99.804070
+2026-10-19T07:53:44.683011+0200 2026-10-19 07:53:44.605     info: Recovered 1 blocks
+2026-10-19T07:53:45.283906+0200 2026-10-19 07:53:45.276     info: Recovered 1 blocks
+2026-10-19T07:54:17.326685+0200 2026-10-19 07:54:17.226     info: Recovered 1 blocks
+2026-10-19T07:55:03.489392+0200 2026-10-19 07:55:03.487     info: Recovered 1 blocks
+2026-10-19T07:55:11.201381+0200 2026-10-19 07:55:11.167     info: Buffer filling: 99.866714
+2026-10-19T07:56:01.272861+0200 2026-10-19 07:56:01.270     info: Recovered 1 blocks
+2026-10-19T07:56:25.105375+0200 2026-10-19 07:56:25.075     info: Recovered 1 blocks
+2026-10-19T07:56:29.913383+0200 2026-10-19 07:56:29.841     info: Recovered 1 blocks
+2026-10-19T07:56:38.225787+0200 2026-10-19 07:56:38.218     info: Buffer filling: 99.803146
+2026-10-19T07:56:39.427512+0200 2026-10-19 07:56:39.386     info: Recovered 1 blocks
+2026-10-19T07:57:29.697603+0200 2026-10-19 07:57:29.671     info: Recovered 1 blocks
+2026-10-19T07:57:36.507253+0200 2026-10-19 07:57:36.504     info: Recovered 1 blocks
+2026-10-19T07:57:39.210921+0200 2026-10-19 07:57:39.198     info: Recovered 1 blocks
+2026-10-19T07:57:44.718187+0200 2026-10-19 07:57:44.673     info: Recovered 1 blocks
+2026-10-19T07:58:03.044404+0200 2026-10-19 07:58:02.994     info: Recovered 2 blocks
+2026-10-19T07:58:05.347635+0200 2026-10-19 07:58:05.275     info: Buffer filling: 99.774765
+2026-10-19T07:58:15.962821+0200 2026-10-19 07:58:15.894     info: Recovered 1 blocks
+2026-10-19T07:58:22.772407+0200 2026-10-19 07:58:22.754  warning: Buffer empty: had to jump from 115641684 to 115690644
+2026-10-19T07:58:22.776397+0200 2026-10-19 07:58:22.754  warning: Received unexpected timestamp 115690644 in modulator (expected 115641684), resetting
+2026-10-19T07:58:22.776397+0200 2026-10-19 07:58:22.756     info: Stream reset - Resuming playback
+2026-10-19T07:58:22.776397+0200 2026-10-19 07:58:22.761  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 115641684, now @ 115643724)
+2026-10-19T07:58:22.777124+0200 2026-10-19 07:58:22.761  warning: Packet stats: Missed 4080 samples (did not receive packet with timestamp 115647804, now @ 115651884)
+2026-10-19T07:58:22.777124+0200 2026-10-19 07:58:22.769  warning: Setting readpos to 355972 based on 1795 samples of generated pilot, 1795 samples silence played
+2026-10-19T07:59:32.673202+0200 2026-10-19 07:59:32.575     info: Buffer filling: 97.238274
+2026-10-19T08:00:19.739394+0200 2026-10-19 08:00:19.658     info: Recovered 1 blocks
+2026-10-19T08:00:35.363597+0200 2026-10-19 08:00:35.337     info: Recovered 1 blocks
+2026-10-19T08:00:40.771033+0200 2026-10-19 08:00:40.758     info: Recovered 1 blocks
+2026-10-19T08:00:41.471968+0200 2026-10-19 08:00:41.442     info: Recovered 1 blocks
+2026-10-19T08:00:47.580590+0200 2026-10-19 08:00:47.575     info: Recovered 1 blocks
+2026-10-19T08:00:59.696926+0200 2026-10-19 08:00:59.612     info: Buffer filling: 99.869743
+2026-10-19T08:00:59.897435+0200 2026-10-19 08:00:59.804     info: Recovered 1 blocks
+2026-10-19T08:01:02.601665+0200 2026-10-19 08:01:02.506     info: Recovered 1 blocks
+2026-10-19T08:01:04.604213+0200 2026-10-19 08:01:04.589     info: Recovered 1 blocks
+2026-10-19T08:02:22.116465+0200 2026-10-19 08:02:22.108     info: Recovered 1 blocks
+2026-10-19T08:02:26.722790+0200 2026-10-19 08:02:26.662     info: Buffer filling: 99.959061
+2026-10-19T08:02:41.844435+0200 2026-10-19 08:02:41.799     info: Recovered 1 blocks
+2026-10-19T08:02:51.360507+0200 2026-10-19 08:02:51.319     info: Recovered 1 blocks
+2026-10-19T08:02:52.061346+0200 2026-10-19 08:02:51.993     info: Recovered 1 blocks
+2026-10-19T08:03:48.439640+0200 2026-10-19 08:03:48.439     info: Recovered 1 blocks
+2026-10-19T08:03:53.748591+0200 2026-10-19 08:03:53.693     info: Buffer filling: 99.962234
+2026-10-19T08:04:59.939517+0200 2026-10-19 08:04:59.862     info: Recovered 1 blocks
+2026-10-19T08:05:20.766737+0200 2026-10-19 08:05:20.714     info: Buffer filling: 99.970985
+2026-10-19T08:05:58.321446+0200 2026-10-19 08:05:58.310     info: Recovered 1 blocks
+2026-10-19T08:06:12.641131+0200 2026-10-19 08:06:12.612     info: Recovered 1 blocks
+2026-10-19T08:06:47.789415+0200 2026-10-19 08:06:47.764     info: Buffer filling: 99.890366
+2026-10-19T08:07:06.414839+0200 2026-10-19 08:07:06.332     info: Recovered 1 blocks
+2026-10-19T08:07:07.718099+0200 2026-10-19 08:07:07.682     info: Recovered 1 blocks
+2026-10-19T08:08:14.915970+0200 2026-10-19 08:08:14.824     info: Buffer filling: 99.949341
+2026-10-19T08:08:57.176487+0200 2026-10-19 08:08:57.154     info: Recovered 1 blocks
+2026-10-19T08:08:57.879148+0200 2026-10-19 08:08:57.834     info: Recovered 1 blocks
+2026-10-19T08:09:41.940325+0200 2026-10-19 08:09:41.857     info: Buffer filling: 99.904236
+2026-10-19T08:10:56.242609+0200 2026-10-19 08:10:56.171     info: Recovered 1 blocks
+2026-10-19T08:11:01.650628+0200 2026-10-19 08:11:01.578     info: Recovered 1 blocks
+2026-10-19T08:11:03.654463+0200 2026-10-19 08:11:03.579  warning: Buffer empty: had to jump from 261717924 to 261787284
+2026-10-19T08:11:03.657515+0200 2026-10-19 08:11:03.579  warning: Received unexpected timestamp 261787284 in modulator (expected 261717924), resetting
+2026-10-19T08:11:03.657896+0200 2026-10-19 08:11:03.580     info: Stream reset - Resuming playback
+2026-10-19T08:11:03.658193+0200 2026-10-19 08:11:03.586  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 261717924, now @ 261719964)
+2026-10-19T08:11:03.658376+0200 2026-10-19 08:11:03.600  warning: Setting readpos to 1281979 based on 3494 samples of generated pilot, 3494 samples silence played
+2026-10-19T08:11:09.367610+0200 2026-10-19 08:11:09.274     info: Buffer filling: 97.435120
+2026-10-19T08:11:20.682350+0200 2026-10-19 08:11:20.635     info: Recovered 1 blocks
+2026-10-19T08:11:30.896579+0200 2026-10-19 08:11:30.845     info: Recovered 2 blocks
+2026-10-19T08:11:32.899649+0200 2026-10-19 08:11:32.867     info: Recovered 1 blocks
+2026-10-19T08:11:40.409961+0200 2026-10-19 08:11:40.354     info: Recovered 1 blocks
+2026-10-19T08:12:36.388486+0200 2026-10-19 08:12:36.300     info: Buffer filling: 99.915070
+2026-10-19T08:12:36.889261+0200 2026-10-19 08:12:36.810     info: Recovered 1 blocks
+2026-10-19T08:12:38.892861+0200 2026-10-19 08:12:38.836     info: Recovered 1 blocks
+2026-10-19T08:12:41.097673+0200 2026-10-19 08:12:41.011  warning: Buffer empty: had to jump from 280424724 to 280490004
+2026-10-19T08:12:41.102709+0200 2026-10-19 08:12:41.012  warning: Received unexpected timestamp 280490004 in modulator (expected 280424724), resetting
+2026-10-19T08:12:41.102709+0200 2026-10-19 08:12:41.013     info: Stream reset - Resuming playback
+2026-10-19T08:12:41.102709+0200 2026-10-19 08:12:41.019  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 280424724, now @ 280426764)
+2026-10-19T08:12:41.103223+0200 2026-10-19 08:12:41.029  warning: Setting readpos to 633777 based on 3012 samples of generated pilot, 3012 samples silence played
+2026-10-19T08:12:41.503574+0200 2026-10-19 08:12:41.458  warning: Buffer empty: had to jump from 280506324 to 280587924
+2026-10-19T08:12:41.505071+0200 2026-10-19 08:12:41.458  warning: Received unexpected timestamp 280587924 in modulator (expected 280506324), resetting
+2026-10-19T08:12:41.505071+0200 2026-10-19 08:12:41.460     info: Stream reset - Resuming playback
+2026-10-19T08:12:41.505560+0200 2026-10-19 08:12:41.467  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 280506324, now @ 280508364)
+2026-10-19T08:12:41.505560+0200 2026-10-19 08:12:41.477  warning: Setting readpos to 719766 based on 7849 samples of generated pilot, 7849 samples silence played
+2026-10-19T08:13:42.796843+0200 2026-10-19 08:13:42.745     info: Recovered 1 blocks
+2026-10-19T08:13:44.198999+0200 2026-10-19 08:13:44.116     info: Recovered 1 blocks
+2026-10-19T08:13:48.906014+0200 2026-10-19 08:13:48.904     info: Recovered 2 blocks
+2026-10-19T08:13:51.008691+0200 2026-10-19 08:13:50.914     info: Recovered 1 blocks
+2026-10-19T08:14:04.231982+0200 2026-10-19 08:14:04.155     info: Buffer filling: 97.420952
+2026-10-19T08:14:22.957280+0200 2026-10-19 08:14:22.933     info: Recovered 1 blocks
+2026-10-19T08:14:33.872710+0200 2026-10-19 08:14:33.784     info: Recovered 1 blocks
+2026-10-19T08:14:37.878114+0200 2026-10-19 08:14:37.820     info: Recovered 1 blocks
+2026-10-19T08:14:39.881950+0200 2026-10-19 08:14:39.867     info: Recovered 1 blocks
+2026-10-19T08:14:41.284097+0200 2026-10-19 08:14:41.266     info: Recovered 1 blocks
+2026-10-19T08:14:43.387070+0200 2026-10-19 08:14:43.291     info: Recovered 1 blocks
+2026-10-19T08:14:44.688898+0200 2026-10-19 08:14:44.652     info: Recovered 1 blocks
+2026-10-19T08:14:48.094111+0200 2026-10-19 08:14:48.032     info: Recovered 1 blocks
+2026-10-19T08:14:48.795231+0200 2026-10-19 08:14:48.716     info: Recovered 1 blocks
+2026-10-19T08:14:48.995687+0200 2026-10-19 08:14:48.901  warning: Buffer empty: had to jump from 304978164 to 305067924
+2026-10-19T08:14:48.999637+0200 2026-10-19 08:14:48.901  warning: Received unexpected timestamp 305067924 in modulator (expected 304978164), resetting
+2026-10-19T08:14:48.999637+0200 2026-10-19 08:14:48.903     info: Stream reset - Resuming playback
+2026-10-19T08:14:48.999637+0200 2026-10-19 08:14:48.909  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 304978164, now @ 304980204)
+2026-10-19T08:14:49.000380+0200 2026-10-19 08:14:48.922  warning: Setting readpos to 996320 based on 3909 samples of generated pilot, 3909 samples silence played
+2026-10-19T08:14:51.504183+0200 2026-10-19 08:14:51.438     info: Recovered 1 blocks
+2026-10-19T08:14:53.607310+0200 2026-10-19 08:14:53.515     info: Recovered 1 blocks
+2026-10-19T08:14:54.910186+0200 2026-10-19 08:14:54.847     info: Recovered 1 blocks
+2026-10-19T08:14:57.614336+0200 2026-10-19 08:14:57.582     info: Recovered 2 blocks
+2026-10-19T08:14:59.616751+0200 2026-10-19 08:14:59.614  warning: Buffer empty: had to jump from 307034484 to 307124244
+2026-10-19T08:14:59.618890+0200 2026-10-19 08:14:59.614  warning: Received unexpected timestamp 307124244 in modulator (expected 307034484), resetting
+2026-10-19T08:14:59.618890+0200 2026-10-19 08:14:59.615     info: Stream reset - Resuming playback
+2026-10-19T08:14:59.718967+0200 2026-10-19 08:14:59.621  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 307034484, now @ 307036524)
+2026-10-19T08:14:59.719314+0200 2026-10-19 08:14:59.621  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 307040604, now @ 307042644)
+2026-10-19T08:14:59.719509+0200 2026-10-19 08:14:59.631  warning: Setting readpos to 1439049 based on 3644 samples of generated pilot, 3644 samples silence played
+2026-10-19T08:15:00.323463+0200 2026-10-19 08:15:00.237  warning: Buffer empty: had to jump from 307156884 to 307222164
+2026-10-19T08:15:00.330218+0200 2026-10-19 08:15:00.237  warning: Received unexpected timestamp 307222164 in modulator (expected 307156884), resetting
+2026-10-19T08:15:00.330218+0200 2026-10-19 08:15:00.239     info: Stream reset - Resuming playback
+2026-10-19T08:15:00.330218+0200 2026-10-19 08:15:00.244  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 307156884, now @ 307158924)
+2026-10-19T08:15:00.331398+0200 2026-10-19 08:15:00.244  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 307187484, now @ 307189524)
+2026-10-19T08:15:00.331398+0200 2026-10-19 08:15:00.250  warning: Setting readpos to 1557795 based on 534 samples of generated pilot, 534 samples silence played
+2026-10-19T08:15:01.032032+0200 2026-10-19 08:15:00.954     info: Recovered 1 blocks
+2026-10-19T08:15:04.436680+0200 2026-10-19 08:15:04.389     info: Recovered 1 blocks
+2026-10-19T08:15:09.844316+0200 2026-10-19 08:15:09.805     info: Recovered 1 blocks
+2026-10-19T08:15:11.947610+0200 2026-10-19 08:15:11.849     info: Recovered 1 blocks
+2026-10-19T08:15:12.248304+0200 2026-10-19 08:15:12.207  warning: Buffer empty: had to jump from 309443724 to 309474324
+2026-10-19T08:15:12.252114+0200 2026-10-19 08:15:12.208  warning: Received unexpected timestamp 309474324 in modulator (expected 309443724), resetting
+2026-10-19T08:15:12.252114+0200 2026-10-19 08:15:12.209     info: Stream reset - Resuming playback
+2026-10-19T08:15:12.252114+0200 2026-10-19 08:15:12.215  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 309443724, now @ 309445764)
+2026-10-19T08:15:12.252606+0200 2026-10-19 08:15:12.215  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 309451884, now @ 309453924)
+2026-10-19T08:15:12.252606+0200 2026-10-19 08:15:12.218  warning: Setting readpos to 629298 based on 10817 samples of generated pilot, 10817 samples silence played
+2026-10-19T08:15:12.452696+0200 2026-10-19 08:15:12.370  warning: Buffer empty: had to jump from 309484524 to 309572244
+2026-10-19T08:15:12.453716+0200 2026-10-19 08:15:12.370  warning: Received unexpected timestamp 309572244 in modulator (expected 309484524), resetting
+2026-10-19T08:15:12.453716+0200 2026-10-19 08:15:12.372     info: Stream reset - Resuming playback
+2026-10-19T08:15:12.453716+0200 2026-10-19 08:15:12.379  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 309484524, now @ 309486564)
+2026-10-19T08:15:12.454324+0200 2026-10-19 08:15:12.389  warning: Setting readpos to 662055 based on 2742 samples of generated pilot, 2742 samples silence played
+2026-10-19T08:15:12.554666+0200 2026-10-19 08:15:12.498     info: Recovered 1 blocks
+2026-10-19T08:15:13.957328+0200 2026-10-19 08:15:13.899     info: Recovered 1 blocks
+2026-10-19T08:15:18.063064+0200 2026-10-19 08:15:17.973     info: Recovered 1 blocks
+2026-10-19T08:15:22.068661+0200 2026-10-19 08:15:22.050     info: Recovered 1 blocks
+2026-10-19T08:15:22.769538+0200 2026-10-19 08:15:22.696     info: Recovered 1 blocks
+2026-10-19T08:15:30.981261+0200 2026-10-19 08:15:30.889     info: Recovered 1 blocks
+2026-10-19T08:15:32.283174+0200 2026-10-19 08:15:32.243     info: Recovered 1 blocks
+2026-10-19T08:15:32.984147+0200 2026-10-19 08:15:32.907     info: Recovered 1 blocks
+2026-10-19T08:15:33.184576+0200 2026-10-19 08:15:33.118     info: Buffer filling: 91.971939
+2026-10-19T08:15:36.388565+0200 2026-10-19 08:15:36.342     info: Recovered 1 blocks
+2026-10-19T08:15:41.094965+0200 2026-10-19 08:15:41.066     info: Recovered 1 blocks
+2026-10-19T08:15:43.499268+0200 2026-10-19 08:15:43.498  warning: Buffer empty: had to jump from 315455604 to 315545364
+2026-10-19T08:15:43.503569+0200 2026-10-19 08:15:43.499  warning: Received unexpected timestamp 315545364 in modulator (expected 315455604), resetting
+2026-10-19T08:15:43.503569+0200 2026-10-19 08:15:43.501     info: Stream reset - Resuming playback
+2026-10-19T08:15:43.603781+0200 2026-10-19 08:15:43.509  warning: Packet stats: Missed 4080 samples (did not receive packet with timestamp 315455604, now @ 315459684)
+2026-10-19T08:15:43.603781+0200 2026-10-19 08:15:43.514  warning: Setting readpos to 186280 based on 6127 samples of generated pilot, 6127 samples silence played
+2026-10-19T08:15:46.610005+0200 2026-10-19 08:15:46.538     info: Recovered 1 blocks
+2026-10-19T08:15:51.316522+0200 2026-10-19 08:15:51.274     info: Recovered 1 blocks
+2026-10-19T08:15:51.517902+0200 2026-10-19 08:15:51.429  warning: Buffer empty: had to jump from 316983564 to 317014164
+2026-10-19T08:15:51.520310+0200 2026-10-19 08:15:51.429  warning: Received unexpected timestamp 317014164 in modulator (expected 316983564), resetting
+2026-10-19T08:15:51.520667+0200 2026-10-19 08:15:51.430     info: Stream reset - Resuming playback
+2026-10-19T08:15:51.520784+0200 2026-10-19 08:15:51.436  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 316983564, now @ 316985604)
+2026-10-19T08:15:51.520906+0200 2026-10-19 08:15:51.436  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 317003964, now @ 317006004)
+2026-10-19T08:15:51.521025+0200 2026-10-19 08:15:51.450  warning: Setting readpos to 96697 based on 1294 samples of generated pilot, 1294 samples silence played
+2026-10-19T08:15:52.723586+0200 2026-10-19 08:15:52.650     info: Recovered 1 blocks
+2026-10-19T08:15:57.530968+0200 2026-10-19 08:15:57.446     info: Recovered 2 blocks
+2026-10-19T08:15:58.433229+0200 2026-10-19 08:15:58.375  warning: Buffer empty: had to jump from 318315684 to 318385044
+2026-10-19T08:15:58.435447+0200 2026-10-19 08:15:58.375  warning: Received unexpected timestamp 318385044 in modulator (expected 318315684), resetting
+2026-10-19T08:15:58.435636+0200 2026-10-19 08:15:58.376     info: Stream reset - Resuming playback
+2026-10-19T08:15:58.435746+0200 2026-10-19 08:15:58.382  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 318315684, now @ 318317724)
+2026-10-19T08:15:58.435872+0200 2026-10-19 08:15:58.382  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 318358524, now @ 318360564)
+2026-10-19T08:15:58.435971+0200 2026-10-19 08:15:58.383  warning: Setting readpos to 1427476 based on 361 samples of generated pilot, 361 samples silence played
+2026-10-19T08:15:58.936748+0200 2026-10-19 08:15:58.860  warning: Buffer empty: had to jump from 318409524 to 318482964
+2026-10-19T08:15:58.938785+0200 2026-10-19 08:15:58.860  warning: Received unexpected timestamp 318482964 in modulator (expected 318409524), resetting
+2026-10-19T08:15:58.939300+0200 2026-10-19 08:15:58.861     info: Stream reset - Resuming playback
+2026-10-19T08:15:58.939599+0200 2026-10-19 08:15:58.868  warning: Packet stats: Missed 2040 samples (did not receive packet with timestamp 318409524, now @ 318411564)
+2026-10-19T08:15:58.940320+0200 2026-10-19 08:15:58.874  warning: Setting readpos to 1521655 based on 1356 samples of generated pilot, 1356 samples silence played

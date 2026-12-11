@@ -22,22 +22,28 @@ func journalLine(t *testing.T, cursor, message, timestamp string) string {
 	return string(data) + "\n"
 }
 
-func TestJournalOpaqueCursorAliasAndLostAnchor(t *testing.T) {
-	t.Parallel()
-	first := journalLine(t, "opaque-original", "Buffer filling", "1792397600000000")
-	record, err := decodeRecord([]byte(first))
+// lineBookmark is the bookmark of one journal line.
+func lineBookmark(t *testing.T, line string) Bookmark {
+	t.Helper()
+	record, err := decodeRecord([]byte(line))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bookmark := record.bookmark()
+	return record.bookmark()
+}
+
+func TestJournalOpaqueCursorAliasAndLostAnchor(t *testing.T) {
+	t.Parallel()
+	first := journalLine(t, "opaque-original", "Buffer filling", "1792397600000000")
+	bookmark := lineBookmark(t, first)
 	alias := journalLine(t, "different-opaque-alias", "Buffer filling", "1792397600000000")
 	next := journalLine(t, "next", "Buffer empty", "1792397610000000")
-	result, _, err := parseJournal(strings.NewReader(alias+next), bookmark)
+	result, _, err := parseJournal(strings.NewReader(alias+next), bookmark, maxRecords)
 	if err != nil || result.Gap || !result.CaughtUp || len(result.Records) != 1 || result.Bookmark.Cursor != "next" {
 		t.Fatalf("opaque alias rejected: %+v %v", result, err)
 	}
 	for _, input := range []string{next, ""} {
-		result, _, err := parseJournal(strings.NewReader(input), bookmark)
+		result, _, err := parseJournal(strings.NewReader(input), bookmark, maxRecords)
 		if err != nil || !result.Gap || result.CaughtUp {
 			t.Fatalf("missing anchor was trusted: %+v %v", result, err)
 		}
@@ -48,7 +54,7 @@ func TestJournalBoundsAndMalformedRecords(t *testing.T) {
 	t.Parallel()
 	// The record budget is covered by TestJournalBadLinePastBudgetKeepsTheBatch.
 	for _, text := range []string{"not json", `{}`, `{"MESSAGE":[10,20]}`, strings.Repeat("a", 130<<10)} {
-		if _, _, err := parseJournal(strings.NewReader(text), Bookmark{}); err == nil {
+		if _, _, err := parseJournal(strings.NewReader(text), Bookmark{}, maxRecords); err == nil {
 			t.Fatal("malformed/oversize journal accepted")
 		}
 	}
@@ -66,10 +72,6 @@ func TestJournalBoundsAndMalformedRecords(t *testing.T) {
 func TestJournalOverlapIsNotChargedToBatchBudget(t *testing.T) {
 	t.Parallel()
 	overlap := journalLine(t, "saved", strings.Repeat("o", maxDocument/2), "1792397600000000")
-	record, err := decodeRecord([]byte(overlap))
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Together the lines exceed the batch budget by one byte; each new line
 	// stays under the per-line limit.
 	const lines = 4
@@ -86,7 +88,7 @@ func TestJournalOverlapIsNotChargedToBatchBudget(t *testing.T) {
 	if len(input) != maxBatchBytes+1 {
 		t.Fatalf("fixture size %d", len(input))
 	}
-	result, eof, err := parseJournal(strings.NewReader(input), record.bookmark())
+	result, eof, err := parseJournal(strings.NewReader(input), lineBookmark(t, overlap), maxRecords)
 	if err != nil || !eof || !result.CaughtUp || result.Gap || len(result.Records) != lines || result.Bookmark.Cursor != "n3" {
 		t.Fatalf("large overlap entry blocked the next record: records=%d caught_up=%v bookmark=%v err=%v", len(result.Records), result.CaughtUp, result.Bookmark.Cursor, err)
 	}
@@ -102,7 +104,7 @@ func TestJournalBatchTakesTwiceTheFaultRate(t *testing.T) {
 	for i := range perPoll {
 		input.WriteString(journalLine(t, fmt.Sprintf("c%04d", i), "Buffer filling"+strings.Repeat(".", 430-base-len("Buffer filling")), "1792397600000000"))
 	}
-	result, eof, err := parseJournal(strings.NewReader(input.String()), Bookmark{})
+	result, eof, err := parseJournal(strings.NewReader(input.String()), Bookmark{}, maxRecords)
 	if err != nil || !eof || !result.CaughtUp || len(result.Records) != perPoll {
 		t.Fatalf("one poll fell behind a stream fault: records=%d of %d (%d bytes) caught_up=%v err=%v", len(result.Records), perPoll, input.Len(), result.CaughtUp, err)
 	}
@@ -112,13 +114,10 @@ func TestJournalBatchTakesTwiceTheFaultRate(t *testing.T) {
 // discarding the full batch before it.
 func TestJournalBadLinePastBudgetKeepsTheBatch(t *testing.T) {
 	t.Parallel()
-	var input strings.Builder
-	for i := range maxRecords {
-		input.WriteString(journalLine(t, fmt.Sprintf("c%d", i), "Buffer filling", "1792397600000000"))
-	}
-	input.WriteString("not json\n")
-	result, eof, err := parseJournal(strings.NewReader(input.String()), Bookmark{})
-	if err != nil || eof || result.CaughtUp || len(result.Records) != maxRecords || result.Bookmark.Cursor != fmt.Sprintf("c%d", maxRecords-1) {
+	input := strings.Repeat(journalLine(t, "c", "Buffer filling", "1792397600000000"), testBatch-1) +
+		journalLine(t, "last", "Buffer filling", "1792397600000000") + "not json\n"
+	result, eof, err := parseJournal(strings.NewReader(input), Bookmark{}, testBatch)
+	if err != nil || eof || result.CaughtUp || len(result.Records) != testBatch || result.Bookmark.Cursor != "last" {
 		t.Fatalf("full batch lost to a line past the budget: records=%d eof=%v bookmark=%v err=%v", len(result.Records), eof, result.Bookmark.Cursor, err)
 	}
 }
@@ -150,7 +149,7 @@ func TestJournalNonTextualAndLargeMessagesAdvance(t *testing.T) {
 		byteArray("binary", "\xffbad") +
 		`{"__CURSOR":"no-message","_BOOT_ID":"a-boot","__REALTIME_TIMESTAMP":"1792397600000000"}` + "\n" +
 		journalLine(t, "large", strings.Repeat("x", 200<<10), "1792397600000000")
-	result, _, err := parseJournal(strings.NewReader(input), Bookmark{})
+	result, _, err := parseJournal(strings.NewReader(input), Bookmark{}, maxRecords)
 	if err != nil || !result.CaughtUp || len(result.Records) != 4 || result.Bookmark.Cursor != "large" {
 		t.Fatalf("unusual journal entries wedged the cursor: %+v %v", result.Bookmark, err)
 	}
@@ -164,7 +163,7 @@ func TestJournalNullMessageMarksPollIncomplete(t *testing.T) {
 	input := journalLine(t, "before", "Buffer filling", "1792397600000000") +
 		`{"__CURSOR":"too-long","_BOOT_ID":"a-boot","__REALTIME_TIMESTAMP":"1792397601000000","MESSAGE":null}` + "\n" +
 		journalLine(t, "after", "warning: Buffer empty", "1792397602000000")
-	result, _, err := parseJournal(strings.NewReader(input), Bookmark{})
+	result, _, err := parseJournal(strings.NewReader(input), Bookmark{}, maxRecords)
 	if err != nil || !result.CaughtUp || len(result.Records) != 3 || result.Bookmark.Cursor != "after" {
 		t.Fatalf("null MESSAGE wedged the cursor: %+v %v", result, err)
 	}
