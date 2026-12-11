@@ -763,3 +763,30 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 		t.Fatalf("incident did not recover after the backup file stopped: %q", got)
 	}
 }
+
+// Neither records a gap re-read repeats nor a backup start read from a backlog
+// that may still hold its stop is live impact.
+func TestEngineReplayedJournalIsNotLiveImpact(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	e.Started = at
+	decode := Record{TimeUS: at.UnixMicro(), Message: "critical: Packet buffer full... ignoring packet 1"}
+	p := healthyProbe(at, 0)
+	p.Records = []Record{decode}
+	advance(t, &e, &s, p, at)
+	at = at.Add(10 * time.Second)
+	p = healthyProbe(at, 1920000)
+	p.Gap, p.Records = true, []Record{decode}
+	advance(t, &e, &s, p, at)
+	if s.Incident.ID != 0 {
+		t.Fatalf("a re-read decode error confirmed itself: %+v", s.Incident)
+	}
+	at = at.Add(10 * time.Second)
+	p = healthyProbe(at, 3840000)
+	p.CaughtUp, p.Records = false, []Record{{TimeUS: at.Add(-time.Hour).UnixMicro(), PID: 100, Message: "info: Started backup file player"}}
+	advance(t, &e, &s, p, at)
+	if !s.Incident.Historical || len(s.Outbox) != 0 {
+		t.Fatalf("a backlog backup start became live: %+v %q", s.Incident, subjects(&s))
+	}
+}

@@ -333,8 +333,9 @@ const backupReason = "decoder is playing its backup file"
 func (e *Engine) records(s *State, p *Probe, now time.Time) {
 	decoding := false
 	for _, record := range p.Records {
-		// Like explicit faults, decode errors are impact once two consecutive polls have them.
-		if !decoding && slices.ContainsFunc(decodeErrors, func(m string) bool { return strings.Contains(record.Message, m) }) {
+		// Like explicit faults, decode errors are impact once two consecutive
+		// polls have them. A gap re-read repeats records already counted.
+		if !decoding && !p.Gap && slices.ContainsFunc(decodeErrors, func(m string) bool { return strings.Contains(record.Message, m) }) {
 			decoding = true
 			if confirmed(&s.DecodeErrors) {
 				e.journalImpact(s, record, now, "decoder reported decode errors or packet overflow", true)
@@ -348,8 +349,9 @@ func (e *Engine) records(s *State, p *Probe, now time.Time) {
 	if p.Active != "unknown" && p.MainPID != s.BackupPID {
 		s.BackupPID = 0 // the decoder that started the backup file has exited
 	}
-	if s.BackupPID != 0 {
-		// The backup file plays without further impact records; it is impact until it stops.
+	if s.BackupPID != 0 && p.CaughtUp {
+		// The backup file plays without further impact records; it is impact
+		// until it stops. A backlog may still hold its stop.
 		e.impact(s, now, "warning", backupReason, false)
 	}
 }
