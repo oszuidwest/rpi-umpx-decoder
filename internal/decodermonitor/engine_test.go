@@ -148,7 +148,7 @@ func TestEngineIgnoresFECAndZeroSilence(t *testing.T) {
 	for i := 1; i < 120; i++ {
 		now := at.Add(time.Duration(i) * 10 * time.Second)
 		p := healthyProbe(now, uint64(i)*1920000)
-		p.Records = []Record{{TimeUS: now.UnixMicro(), Message: "Recovered packet using FEC"}, {TimeUS: now.UnixMicro(), Message: "0 samples silence played"}, {TimeUS: now.UnixMicro(), Message: "Received out of range packet 1, but playback timestamp is 2, accepting"}}
+		p.Records = []Record{{TimeUS: now.UnixMicro(), Message: "Recovered packet using FEC"}, {TimeUS: now.UnixMicro(), Message: "0 samples silence played"}}
 		advance(t, &e, &s, p, now)
 	}
 	if len(s.Outbox) != 0 || s.Incident.ID != 0 || !s.observing() {
@@ -650,7 +650,7 @@ func TestEngineGapRereadCountsStarvationOnce(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine()
 	at := time.Now()
-	records := []Record{impactRecord(at.Add(-2 * time.Second)), impactRecord(at.Add(-time.Second))}
+	records := []Record{impactRecord(at.Add(-2 * time.Second)), impactRecord(at.Add(-time.Second)), {TimeUS: at.UnixMicro(), Message: "critical: Packet buffer full... ignoring packet 1"}}
 	p := healthyProbe(at, 0)
 	p.Records = records
 	advance(t, &e, &s, p, at)
@@ -731,14 +731,14 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 	}
 	poll(0)
 	poll(1, Record{TimeUS: start.Add(5 * time.Second).UnixMicro(), PID: 703, Message: "critical: Packet buffer full... ignoring packet 1"})
-	poll(2)
+	poll(2, Record{TimeUS: start.Add(15 * time.Second).UnixMicro(), PID: 703, Message: "warning: Received out of range packet 1, but playback timestamp is 2, accepting"})
 	poll(3)
 	if s.Incident.ID != 0 {
 		t.Fatalf("polls with decode errors that do not follow each other opened an incident: %+v", s.Incident)
 	}
 	poll(4)
-	// One confirmed poll of decode errors and the backup start.
-	if s.Incident.Records != 2 || s.BackupPID != 703 {
+	// One confirmed poll of decode errors and the backup start, which does not count toward critical.
+	if s.Incident.Records != 2 || s.Incident.Severity != "warning" || s.BackupPID != 703 {
 		t.Fatalf("decode errors or backup file not reported: %+v backup=%d", s.Incident, s.BackupPID)
 	}
 	// The backup file keeps the incident open without new impact records.
@@ -766,26 +766,13 @@ func TestEngineMatchesEachDecodeError(t *testing.T) {
 	}
 }
 
-// Neither records a gap re-read repeats nor a backup start read from a backlog
-// that may still hold its stop is live impact.
-func TestEngineReplayedJournalIsNotLiveImpact(t *testing.T) {
+// A backup start read from a backlog that may still hold its stop is not live impact.
+func TestEngineBacklogBackupStartIsNotLive(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine()
 	at := time.Now()
 	e.Started = at
-	decode := Record{TimeUS: at.UnixMicro(), Message: "critical: Packet buffer full... ignoring packet 1"}
 	p := healthyProbe(at, 0)
-	p.Records = []Record{decode}
-	advance(t, &e, &s, p, at)
-	at = at.Add(10 * time.Second)
-	p = healthyProbe(at, 1920000)
-	p.Gap, p.Records = true, []Record{decode}
-	advance(t, &e, &s, p, at)
-	if s.Incident.ID != 0 {
-		t.Fatalf("a re-read decode error confirmed itself: %+v", s.Incident)
-	}
-	at = at.Add(10 * time.Second)
-	p = healthyProbe(at, 3840000)
 	p.CaughtUp, p.Records = false, []Record{{TimeUS: at.Add(-time.Hour).UnixMicro(), PID: 100, Message: "info: Started backup file player"}}
 	advance(t, &e, &s, p, at)
 	if !s.Incident.Historical || len(s.Outbox) != 0 {
