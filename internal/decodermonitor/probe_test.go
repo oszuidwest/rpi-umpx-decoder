@@ -22,14 +22,20 @@ func journalLine(t *testing.T, cursor, message, timestamp string) string {
 	return string(data) + "\n"
 }
 
-func TestJournalOpaqueCursorAliasAndLostAnchor(t *testing.T) {
-	t.Parallel()
-	first := journalLine(t, "opaque-original", "Buffer filling", "1792397600000000")
-	record, err := decodeRecord([]byte(first))
+// lineBookmark is the bookmark of one journal line.
+func lineBookmark(t *testing.T, line string) Bookmark {
+	t.Helper()
+	record, err := decodeRecord([]byte(line))
 	if err != nil {
 		t.Fatal(err)
 	}
-	bookmark := record.bookmark()
+	return record.bookmark()
+}
+
+func TestJournalOpaqueCursorAliasAndLostAnchor(t *testing.T) {
+	t.Parallel()
+	first := journalLine(t, "opaque-original", "Buffer filling", "1792397600000000")
+	bookmark := lineBookmark(t, first)
 	alias := journalLine(t, "different-opaque-alias", "Buffer filling", "1792397600000000")
 	next := journalLine(t, "next", "Buffer empty", "1792397610000000")
 	result, _, err := parseJournal(strings.NewReader(alias+next), bookmark, maxRecords)
@@ -66,10 +72,6 @@ func TestJournalBoundsAndMalformedRecords(t *testing.T) {
 func TestJournalOverlapIsNotChargedToBatchBudget(t *testing.T) {
 	t.Parallel()
 	overlap := journalLine(t, "saved", strings.Repeat("o", maxDocument/2), "1792397600000000")
-	record, err := decodeRecord([]byte(overlap))
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Together the lines exceed the batch budget by one byte; each new line
 	// stays under the per-line limit.
 	const lines = 4
@@ -86,7 +88,7 @@ func TestJournalOverlapIsNotChargedToBatchBudget(t *testing.T) {
 	if len(input) != maxBatchBytes+1 {
 		t.Fatalf("fixture size %d", len(input))
 	}
-	result, eof, err := parseJournal(strings.NewReader(input), record.bookmark(), maxRecords)
+	result, eof, err := parseJournal(strings.NewReader(input), lineBookmark(t, overlap), maxRecords)
 	if err != nil || !eof || !result.CaughtUp || result.Gap || len(result.Records) != lines || result.Bookmark.Cursor != "n3" {
 		t.Fatalf("large overlap entry blocked the next record: records=%d caught_up=%v bookmark=%v err=%v", len(result.Records), result.CaughtUp, result.Bookmark.Cursor, err)
 	}
@@ -112,13 +114,10 @@ func TestJournalBatchTakesTwiceTheFaultRate(t *testing.T) {
 // discarding the full batch before it.
 func TestJournalBadLinePastBudgetKeepsTheBatch(t *testing.T) {
 	t.Parallel()
-	var input strings.Builder
-	for i := range testBatch {
-		input.WriteString(journalLine(t, fmt.Sprintf("c%d", i), "Buffer filling", "1792397600000000"))
-	}
-	input.WriteString("not json\n")
-	result, eof, err := parseJournal(strings.NewReader(input.String()), Bookmark{}, testBatch)
-	if err != nil || eof || result.CaughtUp || len(result.Records) != testBatch || result.Bookmark.Cursor != fmt.Sprintf("c%d", testBatch-1) {
+	input := strings.Repeat(journalLine(t, "c", "Buffer filling", "1792397600000000"), testBatch-1) +
+		journalLine(t, "last", "Buffer filling", "1792397600000000") + "not json\n"
+	result, eof, err := parseJournal(strings.NewReader(input), Bookmark{}, testBatch)
+	if err != nil || eof || result.CaughtUp || len(result.Records) != testBatch || result.Bookmark.Cursor != "last" {
 		t.Fatalf("full batch lost to a line past the budget: records=%d eof=%v bookmark=%v err=%v", len(result.Records), eof, result.Bookmark.Cursor, err)
 	}
 }

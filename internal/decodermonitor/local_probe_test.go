@@ -103,11 +103,7 @@ func TestLocalProbeJournalFailuresKeepBookmarkAndPCM(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			anchor := journalLine(t, "saved", "overlap", "1792397600000000")
-			record, err := decodeRecord([]byte(anchor))
-			if err != nil {
-				t.Fatal(err)
-			}
-			bookmark := record.bookmark()
+			bookmark := lineBookmark(t, anchor)
 			p := testLocalProbe(t, "cat <<'JOURNAL'\n"+anchor+journalLine(t, "next", "new entry", "1792397610000000")+"JOURNAL\n"+tc.script)
 			result, err := p.Read(t.Context(), bookmark)
 			if err != nil || result.JournalErr == nil {
@@ -151,15 +147,11 @@ func writeBacklog(t *testing.T, records int) (journal string, bookmark Bookmark)
 		data.WriteString(journalLine(t, "c"+strconv.Itoa(i), "Buffer filling", strconv.Itoa(anchorTime+i)))
 	}
 	first, _, _ := strings.Cut(data.String(), "\n")
-	record, err := decodeRecord([]byte(first))
-	if err != nil {
-		t.Fatal(err)
-	}
 	// Line n+1 holds cursor cn.
 	return `for a; do case "$a" in --cursor=c*) n=${a#--cursor=c} ;; esac; done
 exec tail -n +$((n+1)) <<'JOURNAL'
 ` + data.String() + `JOURNAL
-`, record.bookmark()
+`, lineBookmark(t, first)
 }
 
 // A poll reads further batches from where the last one stopped, up to
@@ -312,11 +304,7 @@ const anchorTime = 1792397600000000
 func TestLocalProbeAcceptsSkippedJournalFiles(t *testing.T) {
 	logs := captureLogs(t)
 	anchor := journalLine(t, "saved", "overlap", strconv.Itoa(anchorTime))
-	record, err := decodeRecord([]byte(anchor))
-	if err != nil {
-		t.Fatal(err)
-	}
-	bookmark := record.bookmark()
+	bookmark := lineBookmark(t, anchor)
 	older := time.UnixMicro(anchorTime).Add(-time.Hour)
 	notices := skipNotices(t, older, older)
 	p := testLocalProbe(t, notices+"cat <<'JOURNAL'\n"+anchor+journalLine(t, "next", "new entry", "1792397610000000")+"JOURNAL\n")
@@ -367,13 +355,10 @@ exit 0
 func TestLocalProbeSkippedFileMayHoldUnreadRecords(t *testing.T) {
 	const reason = "journal skipped a damaged file that may hold unread records"
 	anchor := journalLine(t, "saved", "overlap", strconv.Itoa(anchorTime))
-	record, err := decodeRecord([]byte(anchor))
-	if err != nil {
-		t.Fatal(err)
-	}
+	bookmark := lineBookmark(t, anchor)
 	older := time.UnixMicro(anchorTime).Add(-time.Hour)
 	newer := time.UnixMicro(anchorTime).Add(time.Second)
-	untimed := record.bookmark()
+	untimed := bookmark
 	untimed.TimeUS = 0
 	for _, tc := range []struct {
 		name          string
@@ -381,10 +366,10 @@ func TestLocalProbeSkippedFileMayHoldUnreadRecords(t *testing.T) {
 		bookmark      Bookmark
 		unread        bool
 	}{
-		{"both_older", older, older, record.bookmark(), false},
-		{"first_newer", newer, older, record.bookmark(), true},
-		{"second_newer", older, newer, record.bookmark(), true},
-		{"second_missing", older, time.Time{}, record.bookmark(), true},
+		{"both_older", older, older, bookmark, false},
+		{"first_newer", newer, older, bookmark, true},
+		{"second_newer", older, newer, bookmark, true},
+		{"second_missing", older, time.Time{}, bookmark, true},
 		{"bookmark_without_time", older, older, untimed, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -481,13 +466,9 @@ esac
 exit 0
 `)
 			result, err := p.Read(t.Context(), Bookmark{})
-			record, decodeErr := decodeRecord([]byte(latest))
-			if decodeErr != nil {
-				t.Fatal(decodeErr)
-			}
 			// The bookmark is never left empty: an older entry anchors it, a
 			// newer one is processed.
-			want, records := record.bookmark(), 1
+			want, records := lineBookmark(t, latest), 1
 			if tc.anchor {
 				records = 0
 			}
