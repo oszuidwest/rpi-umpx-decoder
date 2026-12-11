@@ -59,19 +59,19 @@ func replayJournal(t *testing.T, fsys fs.FS, name string, end time.Duration, wan
 			if strings.Contains(message, "Buffer empty") {
 				got.starvations++
 			}
-			records = append(records, Record{TimeUS: at.UnixMicro(), Message: message, Cursor: stamp, Key: stamp})
+			records = append(records, Record{TimeUS: at.UnixMicro(), Message: message, Cursor: stamp})
 		}
 		if err := scanner.Err(); err != nil {
 			t.Fatal(err)
 		}
 		e, state := testEngine()
 		start := time.Date(2026, 10, 19, 0, 0, 0, 0, time.FixedZone("CEST", 2*3600))
-		incidents, index := map[uint64]bool{}, 0
+		incidents := map[uint64]bool{}
 		for poll, at := uint64(0), start; !at.After(start.Add(end)); poll, at = poll+1, at.Add(10*time.Second) {
 			p := healthyProbe(at, poll*1920000)
-			for index < len(records) && records[index].TimeUS <= at.UnixMicro() {
-				p.Records = append(p.Records, records[index])
-				index++
+			for len(records) > 0 && records[0].TimeUS <= at.UnixMicro() {
+				p.Records = append(p.Records, records[0])
+				records = records[1:]
 			}
 			advance(t, &e, &state, p, at)
 			for _, mail := range state.Outbox {
