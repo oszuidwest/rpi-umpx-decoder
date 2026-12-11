@@ -11,7 +11,7 @@ import (
 )
 
 func healthyProbe(at time.Time, frame uint64) *Probe {
-	return &Probe{journalRead: journalRead{CaughtUp: true}, Monotonic: float64(at.Unix()), Sampled: at,
+	return &Probe{journalRead: journalRead{CaughtUp: true}, Monotonic: float64(at.Unix()),
 		Active: "active", MainPID: 100,
 		PCM: PCM{State: "RUNNING", Owner: 100, Trigger: "stream-a", Hardware: frame, Applied: frame + 4096}}
 }
@@ -34,6 +34,12 @@ func fillOutbox(s *State, mail *Mail) {
 		m.ID = uint64(i) + 1
 		s.Outbox = append(s.Outbox, m)
 	}
+}
+
+// backupRecord is a backup file player line from healthyProbe's boot, whose
+// monotonic clock reads Unix time.
+func backupRecord(at time.Time, verb string) Record {
+	return Record{TimeUS: at.UnixMicro(), Monotonic: float64(at.UnixMicro()) / 1e6, Message: "info: " + verb + " backup file player"}
 }
 
 func impactRecord(at time.Time) Record {
@@ -721,6 +727,10 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 		at := start.Add(time.Duration(i) * 10 * time.Second)
 		frame += 1920000
 		p := healthyProbe(at, frame)
+		p.Boot = "fixture"
+		for i := range records {
+			records[i].Boot = p.Boot
+		}
 		for len(journal.Records) > 0 && journal.Records[0].TimeUS <= at.UnixMicro() {
 			p.Records = append(p.Records, journal.Records[0])
 			journal.Records = journal.Records[1:]
@@ -747,17 +757,23 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 	if s.Incident.Severity != "critical" {
 		t.Fatalf("incident not critical or recovered while the backup file played: %q", subjects(&s))
 	}
-	poll(13, Record{TimeUS: start.Add(125 * time.Second).UnixMicro(), Message: "info: Stopped backup file player"})
+	// Logged after the wall clock stepped back past the start.
+	stopped := backupRecord(start.Add(125*time.Second), "Stopped")
+	stopped.TimeUS = start.Add(5 * time.Second).UnixMicro()
+	poll(13, stopped)
 	// The clean interval starts at the poll that saw the stop.
 	if s.Backup || !s.Incident.CleanSince.Equal(start.Add(130*time.Second)) {
 		t.Fatalf("backup stop not observed or clean interval started early: %+v", s.Incident)
 	}
-	poll(14, Record{TimeUS: start.Add(10 * time.Second).UnixMicro(), Message: "info: Started backup file player"})
+	// Logged after the stop by the wall clock, before it by the monotonic one.
+	replayed := backupRecord(start.Add(10*time.Second), "Started")
+	replayed.TimeUS = start.Add(126 * time.Second).UnixMicro()
+	poll(14, replayed)
 	if s.Backup {
 		t.Fatal("a replayed older backup start undid the stop")
 	}
-	same := start.Add(145 * time.Second).UnixMicro()
-	poll(15, Record{TimeUS: same, Message: "info: Started backup file player"}, Record{TimeUS: same, Message: "info: Stopped backup file player"})
+	same := start.Add(145 * time.Second)
+	poll(15, backupRecord(same, "Started"), backupRecord(same, "Stopped"))
 	if s.Backup {
 		t.Fatal("a stop with the same timestamp as its start was ignored")
 	}
@@ -772,27 +788,52 @@ func TestEngineMatchesEachDecodeError(t *testing.T) {
 	}
 }
 
-// A wall-clock step does not move the decoder start past a newer backup start.
-func TestEngineClockStepKeepsBackupFile(t *testing.T) {
+// Backup events are ordered by the monotonic clock: a backup start logged
+// before the wall clock stepped back an hour still precedes a later decoder
+// restart. A start in the decoder's own start microsecond came after it.
+func TestEngineBackupOrderIgnoresWallClock(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine()
 	at := time.Now()
-	e.Started = at
-	for i, step := range []time.Duration{0, 0, 10 * time.Second} {
+	decoderStart := float64(at.Unix()) - 1
+	started := backupRecord(at, "Started")
+	started.TimeUS, started.Monotonic = at.Add(time.Hour).UnixMicro(), decoderStart
+	for i, records := range [][]Record{{started}, nil} {
 		p := healthyProbe(at.Add(time.Duration(i)*10*time.Second), uint64(i)*1920000)
-		p.ActiveEnterMonotonic, p.Sampled = float64(at.Unix()), p.Sampled.Add(step)
-		if i == 1 {
-			p.Records = []Record{{TimeUS: at.Add(time.Second).UnixMicro(), Message: "info: Started backup file player"}}
+		p.ActiveEnterMonotonic, p.Records = decoderStart, records
+		advance(t, &e, &s, p, at.Add(time.Duration(i)*10*time.Second))
+		if !s.Backup {
+			t.Fatalf("poll %d: the decoder start ended a backup started with it", i)
 		}
-		advance(t, &e, &s, p, p.Sampled)
 	}
-	if !s.Backup {
-		t.Fatal("a clock step ended the backup file")
+	at = at.Add(20 * time.Second)
+	p := healthyProbe(at, 3840000)
+	p.MainPID, p.ActiveEnterMonotonic = 200, p.Monotonic-5
+	advance(t, &e, &s, p, at)
+	if s.Backup {
+		t.Fatal("a decoder restart after the backup start did not end it")
+	}
+}
+
+// A record from an earlier boot is backfill even when the wall clock puts it
+// inside the watch, and its backup start does not count.
+func TestEngineEarlierBootRecordIsBackfill(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	e.Started = at.Add(-time.Minute)
+	p := healthyProbe(at, 0)
+	earlier := backupRecord(at, "Started")
+	earlier.Boot = "earlier"
+	p.Records = []Record{earlier}
+	advance(t, &e, &s, p, at)
+	if s.Backup || !s.Incident.Historical || s.Incident.Records != 1 {
+		t.Fatalf("an earlier boot's backup start became live: %+v backup=%v", s.Incident, s.Backup)
 	}
 }
 
 // A backup start logged before the watchdog started is not live impact, and a
-// polling gap forgets it but still dates the decoder start.
+// polling gap forgets it. A start from before the decoder start does not count.
 func TestEngineBacklogBackupStartIsNotLive(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine()
@@ -801,7 +842,7 @@ func TestEngineBacklogBackupStartIsNotLive(t *testing.T) {
 	decoderStart := float64(at.Add(-2 * time.Hour).Unix())
 	p := healthyProbe(at, 0)
 	p.ActiveEnterMonotonic, p.CaughtUp = decoderStart, false
-	p.Records = []Record{{TimeUS: at.Add(-time.Hour).UnixMicro(), Message: "info: Started backup file player"}}
+	p.Records = []Record{backupRecord(at.Add(-time.Hour), "Started")}
 	advance(t, &e, &s, p, at)
 	if !s.Incident.Historical || len(s.Outbox) != 0 {
 		t.Fatalf("a backlog backup start became live: %+v %q", s.Incident, subjects(&s))
@@ -809,7 +850,7 @@ func TestEngineBacklogBackupStartIsNotLive(t *testing.T) {
 	at = at.Add(time.Minute)
 	p = healthyProbe(at, 1920000)
 	p.ActiveEnterMonotonic, p.CaughtUp = decoderStart, false
-	p.Records = []Record{{TimeUS: at.Add(-3 * time.Hour).UnixMicro(), Message: "info: Started backup file player"}}
+	p.Records = []Record{backupRecord(at.Add(-3*time.Hour), "Started")}
 	advance(t, &e, &s, p, at)
 	if s.Backup || !s.Incident.Historical {
 		t.Fatalf("a polling gap kept the backup file playing: %+v", s.Incident)

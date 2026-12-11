@@ -126,7 +126,7 @@ func TestJournalBadLinePastBudgetKeepsTheBatch(t *testing.T) {
 func TestJournalNonTextualAndLargeMessagesAdvance(t *testing.T) {
 	t.Parallel()
 	byteArray := func(cursor, message string) string {
-		data, err := json.Marshal(map[string]any{"__CURSOR": cursor, "_BOOT_ID": "a-boot", "__REALTIME_TIMESTAMP": "1792397600000000", "MESSAGE": []byte(message)})
+		data, err := json.Marshal(map[string]any{"__CURSOR": cursor, "_BOOT_ID": "a-boot", "__REALTIME_TIMESTAMP": "1792397600000000", "__MONOTONIC_TIMESTAMP": "1234", "MESSAGE": []byte(message)})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -148,7 +148,7 @@ func TestJournalNonTextualAndLargeMessagesAdvance(t *testing.T) {
 	}
 	input := byteArray("colour", "\x1b[31mwarning: Buffer empty\x1b[0m") +
 		byteArray("binary", "\xffbad") +
-		`{"__CURSOR":"no-message","_BOOT_ID":"a-boot","__REALTIME_TIMESTAMP":"1792397600000000"}` + "\n" +
+		`{"__CURSOR":"no-message","_BOOT_ID":"a-boot","__REALTIME_TIMESTAMP":"1792397600000000","__MONOTONIC_TIMESTAMP":"1234"}` + "\n" +
 		journalLine(t, "large", strings.Repeat("x", 200<<10), "1792397600000000")
 	result, _, err := parseJournal(strings.NewReader(input), Bookmark{})
 	if err != nil || !result.CaughtUp || len(result.Records) != 4 || result.Bookmark.Cursor != "large" {
@@ -162,7 +162,7 @@ func TestJournalNonTextualAndLargeMessagesAdvance(t *testing.T) {
 func TestJournalNullMessageMarksPollIncomplete(t *testing.T) {
 	t.Parallel()
 	input := journalLine(t, "before", "Buffer filling", "1792397600000000") +
-		`{"__CURSOR":"too-long","_BOOT_ID":"a-boot","__REALTIME_TIMESTAMP":"1792397601000000","MESSAGE":null}` + "\n" +
+		`{"__CURSOR":"too-long","_BOOT_ID":"a-boot","__REALTIME_TIMESTAMP":"1792397601000000","__MONOTONIC_TIMESTAMP":"1235","MESSAGE":null}` + "\n" +
 		journalLine(t, "after", "warning: Buffer empty", "1792397602000000")
 	result, _, err := parseJournal(strings.NewReader(input), Bookmark{})
 	if err != nil || !result.CaughtUp || len(result.Records) != 3 || result.Bookmark.Cursor != "after" {
@@ -318,5 +318,25 @@ func TestUnknownReasonNamesServiceFaultBeforePCM(t *testing.T) {
 				t.Fatalf("reason = %q, want %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// Backup events are ordered within a boot, so an entry needs both fields.
+func TestJournalEntryNeedsBootAndMonotonic(t *testing.T) {
+	t.Parallel()
+	for _, missing := range []string{"", "_BOOT_ID", "__MONOTONIC_TIMESTAMP"} {
+		fields := map[string]any{"__CURSOR": "c", "_BOOT_ID": "b", "__REALTIME_TIMESTAMP": "1", "__MONOTONIC_TIMESTAMP": "2500000", "MESSAGE": "m"}
+		delete(fields, missing)
+		line, err := json.Marshal(fields)
+		if err != nil {
+			t.Fatal(err)
+		}
+		record, err := decodeRecord(line)
+		if missing == "" && (err != nil || record.Boot != "b" || record.Monotonic != 2.5) {
+			t.Errorf("complete entry decoded as %+v, %v", record, err)
+		}
+		if missing != "" && err == nil {
+			t.Errorf("entry without %s accepted", missing)
+		}
 	}
 }

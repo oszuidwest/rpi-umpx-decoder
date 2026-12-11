@@ -44,16 +44,18 @@ type Bookmark struct {
 
 // Record preserves the scoped journal entry's identity and original message.
 type Record struct {
-	Cursor  string
-	Key     string
-	TimeUS  int64
-	Message string
+	Cursor    string
+	Key       string
+	TimeUS    int64
+	Boot      string  // _BOOT_ID
+	Monotonic float64 // seconds of CLOCK_MONOTONIC in its boot
+	Message   string
 	// Incomplete marks a null MESSAGE: journalctl prints null for a field
 	// over 4096 bytes, so the text cannot be checked for impact.
 	Incomplete bool
 }
 
-func (r Record) bookmark() Bookmark {
+func (r *Record) bookmark() Bookmark {
 	return Bookmark{Cursor: r.Cursor, Key: r.Key, TimeUS: r.TimeUS}
 }
 
@@ -79,7 +81,7 @@ type journalRead struct {
 type Probe struct {
 	journalRead
 	Monotonic            float64
-	Sampled              time.Time // wall clock when Monotonic was read
+	Boot                 string // the current boot ID, as journalctl prints it
 	Active               string
 	ActiveEnterMonotonic float64 // seconds of CLOCK_MONOTONIC; zero means never active
 	MainPID              int
@@ -203,12 +205,10 @@ func (p *LocalProbe) CheckJournal(ctx context.Context) error {
 		return fmt.Errorf("open procfs: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	bootID, err := readProc(root, "sys/kernel/random/boot_id")
+	bootID, err := readBootID(root)
 	if err != nil {
 		return err
 	}
-	// journalctl prints the boot ID without dashes.
-	bootID = strings.ReplaceAll(strings.TrimSpace(bootID), "-", "")
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, cmp.Or(p.journalctlPath, "/usr/bin/journalctl"), "--list-boots", "--quiet") //nolint:gosec // Private test override; production uses the fixed absolute path.
@@ -217,7 +217,7 @@ func (p *LocalProbe) CheckJournal(ctx context.Context) error {
 	if err != nil {
 		return withStderr(fmt.Errorf("list journal boots: %w", err), exitStderr(err))
 	}
-	if bootID == "" || !slices.Contains(strings.Fields(string(output)), bootID) {
+	if !slices.Contains(strings.Fields(string(output)), bootID) {
 		return errors.New("no journal for the current boot")
 	}
 	return nil
@@ -231,7 +231,9 @@ func (p *LocalProbe) Read(ctx context.Context, bookmark Bookmark) (Probe, error)
 		return Probe{}, fmt.Errorf("open procfs: %w", err)
 	}
 	defer func() { _ = root.Close() }()
-	result.Sampled = time.Now()
+	if result.Boot, err = readBootID(root); err != nil {
+		return Probe{}, err
+	}
 	uptime, err := readProc(root, "uptime")
 	if err != nil {
 		return Probe{}, err
@@ -491,10 +493,12 @@ func decodeRecord(line []byte) (Record, error) {
 	}
 	text := func(key string) string { value, _ := fields[key].(string); return value }
 	message, hasMessage := fields["MESSAGE"]
-	record := Record{Cursor: text("__CURSOR"), Message: journalText(message), Incomplete: hasMessage && message == nil}
+	record := Record{Cursor: text("__CURSOR"), Boot: text("_BOOT_ID"), Message: journalText(message), Incomplete: hasMessage && message == nil}
 	var err error
 	record.TimeUS, err = strconv.ParseInt(text("__REALTIME_TIMESTAMP"), 10, 64)
-	if err != nil || record.TimeUS <= 0 || record.Cursor == "" || text("_BOOT_ID") == "" {
+	monotonic, monoErr := strconv.ParseUint(text("__MONOTONIC_TIMESTAMP"), 10, 64)
+	record.Monotonic = float64(monotonic) / 1e6
+	if err != nil || monoErr != nil || record.TimeUS <= 0 || record.Cursor == "" || record.Boot == "" {
 		return Record{}, fmt.Errorf("journal entry lacks identity metadata")
 	}
 	delete(fields, "__CURSOR")
@@ -546,6 +550,16 @@ func parseServiceStatus(output string) (active string, pid int, activeEnter floa
 		return "", 0, 0, fmt.Errorf("incomplete decoder service status")
 	}
 	return values["ActiveState"], pid, float64(entered) / 1e6, nil
+}
+
+// readBootID returns the boot ID without dashes, as journalctl prints it.
+func readBootID(root *os.Root) (string, error) {
+	id, err := readProc(root, "sys/kernel/random/boot_id")
+	id = strings.ReplaceAll(strings.TrimSpace(id), "-", "")
+	if err == nil && id == "" {
+		err = errors.New("empty boot ID")
+	}
+	return id, err
 }
 
 func readProc(root *os.Root, name string) (string, error) {

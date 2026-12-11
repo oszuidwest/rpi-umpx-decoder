@@ -49,6 +49,7 @@ func testProcRoot(t *testing.T) string {
 	t.Helper()
 	return fakeProcRoot(t, fstest.MapFS{
 		"uptime":                             {Data: []byte("123.45 67.89\n")},
+		"sys/kernel/random/boot_id":          {Data: []byte("0f3a2b1c-4d5e-6f70-8192-a3b4c5d6e7f8\n")},
 		"asound/hifiberry/pcm0p/sub0/status": {Data: []byte(testPCMStatus)},
 		"321/status":                         {Data: []byte("Name: MicroMPX\nTgid: 100\n")},
 	})
@@ -88,6 +89,20 @@ func testLocalProbe(t *testing.T, journal string) LocalProbe {
 	}
 }
 
+// Backup events are ordered within the current boot, so a poll without its
+// boot ID fails like one without the uptime.
+func TestLocalProbeReadNeedsBootID(t *testing.T) {
+	t.Parallel()
+	for _, files := range []fstest.MapFS{{}, {"sys/kernel/random/boot_id": {Data: []byte("\n")}}} {
+		files["uptime"] = &fstest.MapFile{Data: []byte("123.45 67.89\n")}
+		p := testLocalProbe(t, "exit 0\n")
+		p.procRoot = fakeProcRoot(t, files)
+		if _, err := p.Read(t.Context(), Bookmark{}); err == nil {
+			t.Fatalf("read without a usable boot ID succeeded (%d procfs files)", len(files))
+		}
+	}
+}
+
 func TestLocalProbeJournalFailuresKeepBookmarkAndPCM(t *testing.T) {
 	for _, tc := range []struct{ name, script, diagnostic string }{
 		{"stderr", "printf 'warning\\033[0m\\t: damaged journal\\nsecond line\\n' >&2\n", "journal reader reported a diagnostic: warning[0m: damaged journal"},
@@ -114,7 +129,7 @@ func TestLocalProbeJournalFailuresKeepBookmarkAndPCM(t *testing.T) {
 			if result.Bookmark != bookmark || !result.Gap || result.CaughtUp || len(result.Records) != 0 {
 				t.Fatalf("failed journal read advanced or trusted: %+v", result)
 			}
-			if result.Monotonic != 123.45 || result.Active != "active" || result.MainPID != 100 || result.StatusErr != nil ||
+			if result.Monotonic != 123.45 || result.Boot != "0f3a2b1c4d5e6f708192a3b4c5d6e7f8" || result.Active != "active" || result.MainPID != 100 || result.StatusErr != nil ||
 				result.PCM.State != "RUNNING" || result.PCM.Owner != 100 || result.PCM.Hardware != 1000 || result.PCM.Applied != 2000 {
 				t.Fatalf("journal failure blinded independent observations: %+v", result)
 			}
