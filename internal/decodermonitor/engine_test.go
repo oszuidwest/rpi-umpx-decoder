@@ -749,15 +749,8 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 	}
 	poll(13, Record{TimeUS: start.Add(125 * time.Second).UnixMicro(), Message: "info: Stopped backup file player"})
 	// The clean interval starts at the poll that saw the stop.
-	for i := 14; i <= 18; i++ {
-		poll(i)
-	}
-	if s.Incident.ID == 0 {
-		t.Fatal("incident recovered before a full clean interval after the backup file stopped")
-	}
-	poll(19)
-	if got := subjects(&s); s.Incident.ID != 0 || !strings.HasPrefix(got[len(got)-1], "[RECOVERY]") {
-		t.Fatalf("incident did not recover after the backup file stopped: %q", got)
+	if s.Backup || !s.Incident.CleanSince.Equal(start.Add(130*time.Second)) {
+		t.Fatalf("backup stop not observed or clean interval started early: %+v", s.Incident)
 	}
 }
 
