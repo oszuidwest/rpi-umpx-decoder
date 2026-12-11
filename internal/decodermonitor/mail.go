@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -227,17 +226,14 @@ func (c *graphSender) do(req *http.Request) (*http.Response, error) {
 // quotes the URL (the heartbeat URL holds a token).
 func transportKind(err error) string {
 	var dns *net.DNSError
-	var cert *tls.CertificateVerificationError
-	var alert tls.AlertError
-	var header tls.RecordHeaderError
 	var netErr net.Error
 	switch {
 	case errors.As(err, &dns):
 		return "dns"
-	case errors.As(err, &cert), errors.As(err, &alert), errors.As(err, &header):
-		return "tls"
 	case errors.As(err, &netErr) && netErr.Timeout():
 		return "timeout"
+	case strings.Contains(err.Error(), "tls: "): // every crypto/tls error, alerts included
+		return "tls"
 	}
 	return "other"
 }
@@ -269,7 +265,7 @@ func (e *deliveryError) messageRejected() bool {
 // code from the body.
 func rejected(resp *http.Response, token bool, now time.Time) error {
 	result := &deliveryError{status: resp.StatusCode, token: token}
-	data, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
 	var graph struct {
 		Error struct {
 			Code string `json:"code"`

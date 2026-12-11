@@ -2,7 +2,6 @@ package decodermonitor
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
@@ -134,11 +133,11 @@ func TestGraphFailureNamesCodeAndKind(t *testing.T) {
 	}{
 		{"aadsts", `{"error":"invalid_client","error_description":"AADSTS7000215: Invalid client secret. AADSTS1"}`, "", nil,
 			"M365 request rejected (HTTP 401, AADSTS7000215)"},
-		{"graph", "", `{"error":{"code":"ErrorInvalidRecipients","message":"sensitive"}}`, nil,
+		{"graph", "", `{"error":{"code":"ErrorInvalidRecipients","message":"sensitive` + strings.Repeat(" ", 4096) + `"}}`, nil,
 			"M365 request rejected (HTTP 400, ErrorInvalidRecipients)"},
 		{"unsafe_code", "", `{"error":{"code":"sensitive code","message":"sensitive"}}`, nil, "M365 request rejected (HTTP 400)"},
 		{"dns", "", "", &net.DNSError{Err: "sensitive", Name: "sensitive"}, "M365 request failed (dns)"},
-		{"tls", "", "", &tls.CertificateVerificationError{Err: errors.New("sensitive")}, "M365 request failed (tls)"},
+		{"tls", "", "", errors.New("tls: server selected unsupported protocol version 300"), "M365 request failed (tls)"},
 		{"timeout", "", "", os.ErrDeadlineExceeded, "M365 request failed (timeout)"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
