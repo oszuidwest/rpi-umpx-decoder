@@ -73,7 +73,7 @@ func TestMessageRejectionDeadLettersAndRestart(t *testing.T) {
 	later := at.Add(time.Hour)
 	if err := runner.Store.Update(func(s *State) error {
 		s.DeadLetters = append([]DeadLetter{{Failed: at.Add(-time.Hour)}}, s.DeadLetters...)
-		s.LastObserved = later
+		s.LastObserved = later.Add(-time.Second)
 		return nil
 	}); err != nil {
 		t.Fatal(err)

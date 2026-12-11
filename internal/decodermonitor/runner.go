@@ -163,7 +163,7 @@ func (r *Runner) deliver(ctx context.Context, now time.Time) error {
 			return nil // Shutdown, not a failed attempt: retry on the next start.
 		}
 		if sendErr != nil {
-			// Sender errors carry status codes only, never response bodies.
+			// Sender errors carry a status, a validated error code or a transport kind, never response bodies.
 			slog.Warn("watchdog M365 delivery deferred", "notification_id", mail.ID, "attempt", mail.Attempts+1, "error", sendErr)
 		} else {
 			slog.Info("watchdog mail accepted by M365 (not delivery confirmation)", "notification_id", mail.ID)
