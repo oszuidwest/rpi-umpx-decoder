@@ -129,14 +129,6 @@ func (r *Runner) mailLoop(ctx context.Context) {
 }
 
 func (r *Runner) deliver(ctx context.Context, now time.Time) error {
-	// A lost result would resend accepted mail or skip the backoff: send
-	// nothing until state writes work again.
-	if r.unsaved {
-		if err := r.Store.Update(func(*State) error { return nil }); err != nil {
-			return err
-		}
-		r.unsaved = false
-	}
 	s, err := r.Store.Snapshot()
 	if err != nil {
 		return err
@@ -144,6 +136,14 @@ func (r *Runner) deliver(ctx context.Context, now time.Time) error {
 	i := r.firstDeliverable(s.Outbox)
 	if i < 0 || now.Before(s.Outbox[i].NextAttempt) {
 		return nil
+	}
+	// A lost result would resend accepted mail or skip the backoff: send
+	// nothing until state writes work again.
+	if r.unsaved {
+		if err := r.Store.Update(func(*State) error { return nil }); err != nil {
+			return err
+		}
+		r.unsaved = false
 	}
 	mail := s.Outbox[i]
 	var sendErr error

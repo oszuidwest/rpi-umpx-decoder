@@ -68,10 +68,14 @@ func TestMessageRejectionDeadLettersAndRestart(t *testing.T) {
 	if err := runner.deliver(t.Context(), at); err != nil {
 		t.Fatal(err)
 	}
-	// The dead letter stops the heartbeat for an hour. A restart requires
-	// fresh observations before any heartbeat.
+	// The newest dead letter stops the heartbeat for an hour. A restart
+	// requires fresh observations before any heartbeat.
 	later := at.Add(time.Hour)
-	if err := runner.Store.Update(func(s *State) error { s.LastObserved = later; return nil }); err != nil {
+	if err := runner.Store.Update(func(s *State) error {
+		s.DeadLetters = append([]DeadLetter{{Failed: at.Add(-time.Hour)}}, s.DeadLetters...)
+		s.LastObserved = later
+		return nil
+	}); err != nil {
 		t.Fatal(err)
 	}
 	if accepted != 1 || runner.ready(later.Add(-time.Second)) || !runner.ready(later) {
@@ -79,7 +83,7 @@ func TestMessageRejectionDeadLettersAndRestart(t *testing.T) {
 	}
 	restartMailRunner(t, &runner)
 	s, err := runner.Store.Snapshot()
-	if err != nil || len(s.Outbox) != 0 || len(s.DeadLetters) != 1 {
+	if err != nil || len(s.Outbox) != 0 || len(s.DeadLetters) != 2 {
 		t.Fatalf("acceptance not durable: %+v %v", s, err)
 	}
 }

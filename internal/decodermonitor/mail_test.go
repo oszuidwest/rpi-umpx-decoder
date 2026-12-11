@@ -298,8 +298,9 @@ func TestRetryAfterBounds(t *testing.T) {
 		var rejection *deliveryError
 		response := mailResponse(http.StatusTooManyRequests, "")
 		response.Header.Set("Retry-After", value)
+		err := rejected(response, false, now)
 		_ = response.Body.Close()
-		if !errors.As(rejected(response, false, now), &rejection) {
+		if !errors.As(err, &rejection) {
 			t.Fatal("rejection lost its type")
 		}
 		if got := rejection.retryAfter; (want == 0 && !got.IsZero()) || (want != 0 && !got.Equal(now.Add(want))) {
