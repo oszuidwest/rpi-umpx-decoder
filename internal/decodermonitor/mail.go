@@ -2,10 +2,13 @@ package decodermonitor
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/mail"
 	"net/url"
@@ -15,7 +18,11 @@ import (
 	"time"
 )
 
-var guid = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+var (
+	guid       = regexp.MustCompile(`(?i)^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
+	safeCode   = regexp.MustCompile(`^[A-Za-z0-9_]+$`)
+	aadstsCode = regexp.MustCompile(`AADSTS\d+`)
+)
 
 // EmailConfig uses the same client-credentials fields as zwfm-encoder, without
 // depending on that application or distributing tenant credentials in source.
@@ -162,7 +169,7 @@ func (c *graphSender) SendMail(ctx context.Context, subject, body string) error 
 	if err != nil {
 		return err
 	}
-	drainClose(resp)
+	defer drainClose(resp)
 	if resp.StatusCode != http.StatusAccepted {
 		return rejected(resp, false, time.Now())
 	}
@@ -187,9 +194,13 @@ func (c *graphSender) token(ctx context.Context) (string, error) {
 	if resp.StatusCode != http.StatusOK {
 		return "", rejected(resp, true, time.Now())
 	}
-	data, err := readAtMost(resp.Body, 64<<10)
+	const limit = 64 << 10
+	data, err := readAtMost(resp.Body, limit)
+	if len(data) > limit {
+		return "", fmt.Errorf("M365 token response oversized")
+	}
 	if err != nil {
-		return "", fmt.Errorf("M365 token response unavailable or oversized")
+		return "", fmt.Errorf("M365 token response unavailable (%s)", transportKind(err))
 	}
 	var token struct {
 		AccessToken string `json:"access_token"`
@@ -206,22 +217,43 @@ func (c *graphSender) token(ctx context.Context) (string, error) {
 func (c *graphSender) do(req *http.Request) (*http.Response, error) {
 	resp, err := c.client.Do(req)
 	if err != nil {
-		if req.Context().Err() != nil {
-			return nil, req.Context().Err()
+		// Shutdown passes through; a deadline is a timeout like any other.
+		if errors.Is(req.Context().Err(), context.Canceled) {
+			return nil, context.Canceled
 		}
 		// Do not echo upstream/transport errors: OAuth diagnostics can carry secrets.
-		return nil, fmt.Errorf("M365 request failed")
+		return nil, fmt.Errorf("M365 request failed (%s)", transportKind(err))
 	}
 	return resp, nil
 }
 
+// transportKind names the class of a transport error without its text, which
+// quotes the URL (the heartbeat URL holds a token).
+func transportKind(err error) string {
+	var dns *net.DNSError
+	var netErr net.Error
+	switch {
+	case errors.As(err, &dns):
+		return "dns"
+	case errors.As(err, &netErr) && netErr.Timeout():
+		return "timeout"
+	case strings.Contains(err.Error(), "tls: "): // every crypto/tls error, alerts included
+		return "tls"
+	}
+	return "other"
+}
+
 type deliveryError struct {
 	status     int
-	token      bool // the token request was rejected, not sendMail
+	code       string // Graph error.code or AADSTS code, never the raw body
+	token      bool   // the token request was rejected, not sendMail
 	retryAfter time.Time
 }
 
 func (e *deliveryError) Error() string {
+	if e.code != "" {
+		return fmt.Sprintf("M365 request rejected (HTTP %d, %s)", e.status, e.code)
+	}
 	return fmt.Sprintf("M365 request rejected (HTTP %d)", e.status)
 }
 
@@ -234,9 +266,21 @@ func (e *deliveryError) messageRejected() bool {
 	return !e.token && e.status == http.StatusBadRequest
 }
 
-// rejected keeps a Retry-After deadline, bounded to 24 hours.
+// rejected keeps a Retry-After deadline, bounded to 24 hours, and the error
+// code from the body.
 func rejected(resp *http.Response, token bool, now time.Time) error {
 	result := &deliveryError{status: resp.StatusCode, token: token}
+	data, _ := io.ReadAll(io.LimitReader(resp.Body, 64<<10))
+	var graph struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	_ = json.Unmarshal(data, &graph) // a token error holds a string here
+	code := cmp.Or(graph.Error.Code, string(aadstsCode.Find(data)))
+	if safeCode.MatchString(code) {
+		result.code = code
+	}
 	value := resp.Header.Get("Retry-After")
 	var delay time.Duration
 	if secs, err := strconv.ParseInt(value, 10, 64); err == nil && secs > 0 {

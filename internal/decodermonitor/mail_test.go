@@ -5,11 +5,14 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -121,6 +124,64 @@ func TestGraphFailureDoesNotExposeSecrets(t *testing.T) {
 	}
 }
 
+// Failures name the Graph or AADSTS error code and the transport error kind,
+// never the body or the URL.
+func TestGraphFailureNamesCodeAndKind(t *testing.T) {
+	for _, tc := range []struct {
+		name, tokenBody, mailBody string
+		transport                 error
+		want                      string
+	}{
+		{"aadsts", `{"error":"invalid_client","error_description":"AADSTS7000215: Invalid client secret. AADSTS1"}`, "", nil,
+			"M365 request rejected (HTTP 401, AADSTS7000215)"},
+		{"graph", "", `{"error":{"code":"ErrorInvalidRecipients","message":"sensitive` + strings.Repeat(" ", 4096) + `"}}`, nil,
+			"M365 request rejected (HTTP 400, ErrorInvalidRecipients)"},
+		{"unsafe_code", "", `{"error":{"code":"sensitive code","message":"sensitive"}}`, nil, "M365 request rejected (HTTP 400)"},
+		{"dns", "", "", &net.DNSError{Err: "sensitive", Name: "sensitive"}, "M365 request failed (dns)"},
+		{"tls", "", "", errors.New("tls: server selected unsupported protocol version 300"), "M365 request failed (tls)"},
+		{"timeout", "", "", os.ErrDeadlineExceeded, "M365 request failed (timeout)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config := testEmail()
+			client := newGraphSender(&config)
+			client.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch {
+				case tc.transport != nil:
+					return nil, tc.transport
+				case tc.tokenBody != "":
+					return mailResponse(401, tc.tokenBody), nil
+				case r.URL.String() == client.tokenURL:
+					return mailResponse(200, `{"access_token":"t","token_type":"Bearer","expires_in":3600}`), nil
+				}
+				return mailResponse(400, tc.mailBody), nil
+			})
+			if err := client.SendMail(t.Context(), "Test", "Body"); err == nil || err.Error() != tc.want {
+				t.Fatalf("got %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
+// A token body that stalls after the headers reports a timeout, like a
+// stalled request; an oversized one says so.
+func TestGraphTokenBodyTimeout(t *testing.T) {
+	t.Parallel()
+	config := testEmail()
+	client := newGraphSender(&config)
+	for body, want := range map[io.Reader]string{
+		iotest.ErrReader(os.ErrDeadlineExceeded):      "M365 token response unavailable (timeout)",
+		strings.NewReader(strings.Repeat("x", 65537)): "M365 token response oversized",
+	} {
+		client.client.Transport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(body)}, nil
+		})
+		if err := client.SendMail(t.Context(), "Test", "Body"); err == nil || err.Error() != want {
+			t.Fatalf("got %v, want %q", err, want)
+		}
+	}
+}
+
 func TestGraphCancellationIncludesTokenAcquisition(t *testing.T) {
 	t.Parallel()
 	config := testEmail()
@@ -133,6 +194,11 @@ func TestGraphCancellationIncludesTokenAcquisition(t *testing.T) {
 	cancel()
 	if err := client.SendMail(ctx, "Test", "Body"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("token acquisition ignored cancellation: %v", err)
+	}
+	ctx, cancel = context.WithTimeout(t.Context(), 0)
+	defer cancel()
+	if err := client.SendMail(ctx, "Test", "Body"); err == nil || err.Error() != "M365 request failed (timeout)" {
+		t.Fatalf("send deadline not reported as a timeout: %v", err)
 	}
 }
 
@@ -257,8 +323,9 @@ func TestRetryAfterBounds(t *testing.T) {
 		var rejection *deliveryError
 		response := mailResponse(http.StatusTooManyRequests, "")
 		response.Header.Set("Retry-After", value)
+		err := rejected(response, false, now)
 		_ = response.Body.Close()
-		if !errors.As(rejected(response, false, now), &rejection) {
+		if !errors.As(err, &rejection) {
 			t.Fatal("rejection lost its type")
 		}
 		if got := rejection.retryAfter; (want == 0 && !got.IsZero()) || (want != 0 && !got.Equal(now.Add(want))) {

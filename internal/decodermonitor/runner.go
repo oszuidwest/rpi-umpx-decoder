@@ -26,6 +26,7 @@ type Runner struct {
 	started    time.Time // set by Run before the first probe; see Engine.Started
 	blocked    bool      // the last poll could not queue a notification
 	lastReason string    // only committed polls; a restart logs the current reason again
+	unsaved    bool      // no state write has succeeded since the last failure or start; mailLoop only
 }
 
 // Run owns and joins its worker. Errors stop only the watchdog, never MicroMPX.
@@ -34,6 +35,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		return fmt.Errorf("watchdog requires a store, probe and configured mail sender")
 	}
 	r.started = time.Now()
+	r.unsaved = true // a restart while state writes fail must not resend mail
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	workers.Go(func() { r.mailLoop(ctx) })
@@ -135,6 +137,14 @@ func (r *Runner) deliver(ctx context.Context, now time.Time) error {
 	if i < 0 || now.Before(s.Outbox[i].NextAttempt) {
 		return nil
 	}
+	// A lost result would resend accepted mail or skip the backoff: send
+	// nothing until state writes work again.
+	if r.unsaved {
+		if err := r.Store.Update(func(*State) error { return nil }); err != nil {
+			return err
+		}
+		r.unsaved = false
+	}
 	mail := s.Outbox[i]
 	var sendErr error
 	if mail.Preview {
@@ -153,7 +163,7 @@ func (r *Runner) deliver(ctx context.Context, now time.Time) error {
 			return nil // Shutdown, not a failed attempt: retry on the next start.
 		}
 		if sendErr != nil {
-			// Sender errors carry status codes only, never response bodies.
+			// Sender errors carry a status, a validated error code or a transport kind, never response bodies.
 			slog.Warn("watchdog M365 delivery deferred", "notification_id", mail.ID, "attempt", mail.Attempts+1, "error", sendErr)
 		} else {
 			slog.Info("watchdog mail accepted by M365 (not delivery confirmation)", "notification_id", mail.ID)
@@ -184,6 +194,7 @@ func (r *Runner) deliver(ctx context.Context, now time.Time) error {
 		}
 		return nil
 	})
+	r.unsaved = err != nil
 	if err == nil && deadLetter != nil {
 		slog.Error("watchdog M365 mail dead-lettered", "notification_id", deadLetter.ID, "subject", deadLetter.Subject, "status", deadLetter.Status, "attempts", deadLetter.Attempts)
 	}
@@ -208,6 +219,10 @@ func (r *Runner) ready(now time.Time) bool {
 	if err != nil || !s.observing() || s.LastObserved.IsZero() || now.Sub(s.LastObserved) > 2*seconds(r.Config.PollSeconds) {
 		return false
 	}
+	// A new dead letter stops the heartbeat for an hour, so the monitor alerts once.
+	if n := len(s.DeadLetters); n > 0 && now.Sub(s.DeadLetters[n-1].Failed) < time.Hour {
+		return false
+	}
 	// Known decoder faults do not masquerade as a dead monitoring pipeline.
 	i := r.firstDeliverable(s.Outbox)
 	return i < 0 || now.Sub(s.Outbox[i].Created) < 5*time.Minute
@@ -228,7 +243,7 @@ func (r *Runner) ping(ctx context.Context) {
 	// Administrator-configured HTTPS heartbeat; URL is never logged.
 	response, err := newNoRedirectClient(5 * time.Second).Do(req)
 	if err != nil {
-		slog.Warn("watchdog heartbeat failed")
+		slog.Warn("watchdog heartbeat failed", "error", transportKind(err))
 		return
 	}
 	drainClose(response)
