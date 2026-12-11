@@ -17,7 +17,7 @@ type replay struct {
 	warning, critical, recovery                             string
 }
 
-// The fixture holds the BoZ journal of 2026-10-19 (#23) from 07:40 up to the
+// The fixture holds the BoZ journal of 2026-10-19 (#23) from 07:40 through the
 // first critical alert, with only the timestamp and MESSAGE of each line.
 // MICROMPX_EVIDENCE_ZIP adds the full journals of the reviewed evidence ZIP.
 // The replay is offline: no network, audio device or mail sender takes part.
