@@ -30,8 +30,7 @@ func TestJournalOpaqueCursorAliasAndLostAnchor(t *testing.T) {
 		t.Fatal(err)
 	}
 	bookmark := record.bookmark()
-	// The alias lacks _PID, like a bookmark saved before _PID was read.
-	alias := strings.Replace(journalLine(t, "different-opaque-alias", "Buffer filling", "1792397600000000"), `"_PID":"100",`, "", 1)
+	alias := journalLine(t, "different-opaque-alias", "Buffer filling", "1792397600000000")
 	next := journalLine(t, "next", "Buffer empty", "1792397610000000")
 	result, _, err := parseJournal(strings.NewReader(alias+next), bookmark)
 	if err != nil || result.Gap || !result.CaughtUp || len(result.Records) != 1 || result.Bookmark.Cursor != "next" {

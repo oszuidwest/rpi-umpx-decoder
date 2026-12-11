@@ -498,7 +498,6 @@ func decodeRecord(line []byte) (Record, error) {
 		return Record{}, fmt.Errorf("journal entry lacks identity metadata")
 	}
 	delete(fields, "__CURSOR")
-	delete(fields, "_PID") // keeps bookmarks saved before _PID was read valid
 	canonical, err := json.Marshal(fields)
 	if err != nil {
 		return Record{}, fmt.Errorf("canonicalize journal entry: %w", err)
