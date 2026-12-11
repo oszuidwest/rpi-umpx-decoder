@@ -188,6 +188,7 @@ func TestEngineRestartWarningAndRecovery(t *testing.T) {
 			if pid == 0 {
 				p.Active = "activating"
 			}
+			s.BackupPID = 100 // a new decoder process ends the backup file too
 			advance(t, &e, &s, p, at)
 			reason := fmt.Sprintf("decoder service restarted or stopped (MainPID 100 → %d)", pid)
 			if s.Incident.Severity != "warning" || s.Incident.Reason != reason || len(s.Outbox) != 1 ||

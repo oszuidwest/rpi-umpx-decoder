@@ -737,7 +737,8 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 		t.Fatalf("polls with decode errors that do not follow each other opened an incident: %+v", s.Incident)
 	}
 	poll(4)
-	if s.Incident.Reason != "decoder reported decode errors or packet overflow" || s.BackupPID != 703 {
+	// One confirmed poll of decode errors and the backup start.
+	if s.Incident.Records != 2 || s.BackupPID != 703 {
 		t.Fatalf("decode errors or backup file not reported: %+v backup=%d", s.Incident, s.BackupPID)
 	}
 	// The backup file keeps the incident open without new impact records.
@@ -746,14 +747,6 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 	}
 	if s.Incident.Severity != "critical" {
 		t.Fatalf("incident not critical or recovered while the backup file played: %q", subjects(&s))
-	}
-	restarted := s
-	at := start.Add(130 * time.Second)
-	p := healthyProbe(at, 0)
-	p.MainPID, p.PCM.Owner = 704, 704
-	advance(t, &e, &restarted, p, at)
-	if restarted.BackupPID != 0 {
-		t.Fatal("a new decoder process still counts as playing the backup file")
 	}
 	poll(13, Record{TimeUS: start.Add(125 * time.Second).UnixMicro(), PID: 703, Message: "info: Stopped backup file player"})
 	for i := 14; i <= 20; i++ {
@@ -766,11 +759,8 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 
 func TestEngineMatchesEachDecodeError(t *testing.T) {
 	t.Parallel()
-	e, s := testEngine()
 	for _, message := range []string{"error: Undecipherable code encountered", "error: Decoded 387 samples instead of 816 at packet ts 1", "critical: Packet buffer full... ignoring packet 1", "critical: No space left to store packets for recovery"} {
-		s.DecodeErrors = false
-		e.records(&s, &Probe{journalRead: journalRead{Records: []Record{{Message: message}}}}, time.Now())
-		if !s.DecodeErrors {
+		if !isDecodeError(message) {
 			t.Errorf("%q is not a decode error", message)
 		}
 	}

@@ -322,6 +322,10 @@ func (s *State) confirmFault(p *Probe, fault string, starting bool) string {
 	return fault
 }
 
+func isDecodeError(message string) bool {
+	return slices.ContainsFunc(decodeErrors, func(m string) bool { return strings.Contains(message, m) })
+}
+
 const backupReason = "decoder is playing its backup file"
 
 func (e *Engine) records(s *State, p *Probe, now time.Time) {
@@ -329,7 +333,7 @@ func (e *Engine) records(s *State, p *Probe, now time.Time) {
 	for _, record := range p.Records {
 		// Like explicit faults, decode errors are impact once two consecutive
 		// polls have them. A gap re-read repeats records already counted.
-		if !decoding && !p.Gap && slices.ContainsFunc(decodeErrors, func(m string) bool { return strings.Contains(record.Message, m) }) {
+		if !decoding && !p.Gap && isDecodeError(record.Message) {
 			decoding = true
 			if s.DecodeErrors {
 				e.journalImpact(s, record, now, "decoder reported decode errors or packet overflow", true)
