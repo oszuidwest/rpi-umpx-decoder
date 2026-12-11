@@ -79,6 +79,7 @@ type journalRead struct {
 type Probe struct {
 	journalRead
 	Monotonic            float64
+	Sampled              time.Time // wall clock when Monotonic was read
 	Active               string
 	ActiveEnterMonotonic float64 // seconds of CLOCK_MONOTONIC; zero means never active
 	MainPID              int
@@ -230,6 +231,7 @@ func (p *LocalProbe) Read(ctx context.Context, bookmark Bookmark) (Probe, error)
 		return Probe{}, fmt.Errorf("open procfs: %w", err)
 	}
 	defer func() { _ = root.Close() }()
+	result.Sampled = time.Now()
 	uptime, err := readProc(root, "uptime")
 	if err != nil {
 		return Probe{}, err

@@ -331,9 +331,10 @@ func isDecodeError(message string) bool {
 const backupReason = "decoder switched to its backup file"
 
 // backupEvent keeps the newest backup event, so a replayed older record
-// cannot undo a newer start, stop or decoder start.
+// cannot undo a newer start, stop or decoder start. On a tie the later one
+// in journal order wins.
 func (s *State) backupEvent(at time.Time, playing bool) {
-	if at.After(s.BackupAt) {
+	if !at.Before(s.BackupAt) {
 		s.BackupAt, s.Backup = at, playing
 	}
 }
@@ -341,7 +342,7 @@ func (s *State) backupEvent(at time.Time, playing bool) {
 func (e *Engine) records(s *State, p *Probe, now time.Time) {
 	if p.Active != "unknown" && p.ActiveEnterMonotonic > 0 && p.Monotonic > 0 {
 		// A decoder start ends a backup file logged before it.
-		s.backupEvent(now.Add(-time.Duration((p.Monotonic-p.ActiveEnterMonotonic)*float64(time.Second))), false)
+		s.backupEvent(p.Sampled.Add(-time.Duration((p.Monotonic-p.ActiveEnterMonotonic)*float64(time.Second))), false)
 	}
 	decoding := false
 	for _, record := range p.Records {

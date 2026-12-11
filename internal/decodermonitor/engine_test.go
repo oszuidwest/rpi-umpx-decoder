@@ -11,7 +11,7 @@ import (
 )
 
 func healthyProbe(at time.Time, frame uint64) *Probe {
-	return &Probe{journalRead: journalRead{CaughtUp: true}, Monotonic: float64(at.Unix()),
+	return &Probe{journalRead: journalRead{CaughtUp: true}, Monotonic: float64(at.Unix()), Sampled: at,
 		Active: "active", MainPID: 100,
 		PCM: PCM{State: "RUNNING", Owner: 100, Trigger: "stream-a", Hardware: frame, Applied: frame + 4096}}
 }
@@ -755,6 +755,11 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 	poll(14, Record{TimeUS: start.Add(10 * time.Second).UnixMicro(), Message: "info: Started backup file player"})
 	if s.Backup {
 		t.Fatal("a replayed older backup start undid the stop")
+	}
+	same := start.Add(145 * time.Second).UnixMicro()
+	poll(15, Record{TimeUS: same, Message: "info: Started backup file player"}, Record{TimeUS: same, Message: "info: Stopped backup file player"})
+	if s.Backup {
+		t.Fatal("a stop with the same timestamp as its start was ignored")
 	}
 }
 
