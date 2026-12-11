@@ -3,6 +3,7 @@ package decodermonitor
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -33,6 +34,12 @@ func fillOutbox(s *State, mail *Mail) {
 		m.ID = uint64(i) + 1
 		s.Outbox = append(s.Outbox, m)
 	}
+}
+
+// backupRecord is a backup file player line from healthyProbe's boot, whose
+// monotonic clock reads Unix time.
+func backupRecord(at time.Time, verb string) Record {
+	return Record{TimeUS: at.UnixMicro(), Monotonic: float64(at.UnixMicro()) / 1e6, Message: "info: " + verb + " backup file player"}
 }
 
 func impactRecord(at time.Time) Record {
@@ -649,7 +656,7 @@ func TestEngineGapRereadCountsStarvationOnce(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine()
 	at := time.Now()
-	records := []Record{impactRecord(at.Add(-2 * time.Second)), impactRecord(at.Add(-time.Second))}
+	records := []Record{impactRecord(at.Add(-2 * time.Second)), impactRecord(at.Add(-time.Second)), {TimeUS: at.UnixMicro(), Message: "critical: Packet buffer full... ignoring packet 1"}}
 	p := healthyProbe(at, 0)
 	p.Records = records
 	advance(t, &e, &s, p, at)
@@ -677,7 +684,7 @@ func TestEngineStarvationEscalationNamesItsReason(t *testing.T) {
 	p := healthyProbe(at, 0)
 	p.Records = []Record{impactRecord(at.Add(-2 * time.Second)), impactRecord(at.Add(-time.Second)), impactRecord(at)}
 	advance(t, &e, &s, p, at)
-	want := "decoder reported buffer starvation 3 times within 1m0s"
+	want := "decoder reported buffer starvation or decode errors 3 times within 1m0s"
 	if s.Incident.Severity != "critical" || s.Incident.Reason != want {
 		t.Fatalf("escalation kept the earlier reason: %+v", s.Incident)
 	}
@@ -697,5 +704,155 @@ func TestEngineFutureRecordIsHistorical(t *testing.T) {
 	advance(t, &e, &s, p, at)
 	if got := subjects(&s); !s.Incident.Historical || len(got) != 1 || !strings.HasPrefix(got[0], "[RETROSPECTIVE WARNING]") {
 		t.Fatalf("future record announced as live: %+v %q", s.Incident, got)
+	}
+}
+
+// The Bergen op Zoom journal at the start of the 2026-12-10 incident, sampled:
+// decode errors every half second, then the switch to the backup file.
+func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
+	t.Parallel()
+	file, err := os.Open("testdata/boz-2026-12-10-decode-errors.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	journal, _, err := parseJournal(file, Bookmark{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, s := testEngine(func(c *Config) { c.RecoverySeconds, c.CriticalCount = 60, 2 })
+	start := time.UnixMicro(journal.Records[0].TimeUS).Truncate(10 * time.Second).Add(-20 * time.Second)
+	var frame uint64
+	poll := func(i int, records ...Record) {
+		at := start.Add(time.Duration(i) * 10 * time.Second)
+		frame += 1920000
+		p := healthyProbe(at, frame)
+		p.Boot = "fixture"
+		for i := range records {
+			records[i].Boot = p.Boot
+		}
+		for len(journal.Records) > 0 && journal.Records[0].TimeUS <= at.UnixMicro() {
+			p.Records = append(p.Records, journal.Records[0])
+			journal.Records = journal.Records[1:]
+		}
+		p.Records = append(p.Records, records...)
+		advance(t, &e, &s, p, at)
+	}
+	poll(0)
+	poll(1, Record{TimeUS: start.Add(5 * time.Second).UnixMicro(), Message: "critical: Packet buffer full... ignoring packet 1"})
+	poll(2, Record{TimeUS: start.Add(15 * time.Second).UnixMicro(), Message: "warning: Received out of range packet 1, but playback timestamp is 2, accepting"})
+	poll(3)
+	if s.Incident.ID != 0 {
+		t.Fatalf("polls with decode errors that do not follow each other opened an incident: %+v", s.Incident)
+	}
+	poll(4)
+	// One confirmed poll of decode errors and the backup start, which does not count toward critical.
+	if s.Incident.Records != 2 || s.Incident.Severity != "warning" || !s.Backup {
+		t.Fatalf("decode errors or backup file not reported: %+v backup=%v", s.Incident, s.Backup)
+	}
+	// The backup file keeps the incident open without new impact records.
+	for i := 5; i <= 12; i++ {
+		poll(i)
+	}
+	if s.Incident.Severity != "critical" {
+		t.Fatalf("incident not critical or recovered while the backup file played: %q", subjects(&s))
+	}
+	// Logged after the wall clock stepped back past the start.
+	stopped := backupRecord(start.Add(125*time.Second), "Stopped")
+	stopped.TimeUS = start.Add(5 * time.Second).UnixMicro()
+	poll(13, stopped)
+	// The clean interval starts at the poll that saw the stop.
+	if s.Backup || !s.Incident.CleanSince.Equal(start.Add(130*time.Second)) {
+		t.Fatalf("backup stop not observed or clean interval started early: %+v", s.Incident)
+	}
+	// Logged after the stop by the wall clock, before it by the monotonic one.
+	replayed := backupRecord(start.Add(10*time.Second), "Started")
+	replayed.TimeUS = start.Add(126 * time.Second).UnixMicro()
+	poll(14, replayed)
+	if s.Backup {
+		t.Fatal("a replayed older backup start undid the stop")
+	}
+	same := start.Add(145 * time.Second)
+	poll(15, backupRecord(same, "Started"), backupRecord(same, "Stopped"))
+	if s.Backup {
+		t.Fatal("a stop with the same timestamp as its start was ignored")
+	}
+}
+
+func TestEngineMatchesEachDecodeError(t *testing.T) {
+	t.Parallel()
+	for _, message := range []string{"error: Undecipherable code encountered", "error: Decoded 387 samples instead of 816 at packet ts 1", "critical: Packet buffer full... ignoring packet 1", "critical: No space left to store packets for recovery"} {
+		if !isDecodeError(message) {
+			t.Errorf("%q is not a decode error", message)
+		}
+	}
+}
+
+// Backup events are ordered by the monotonic clock: a backup start logged
+// before the wall clock stepped back an hour still precedes a later decoder
+// restart. A start in the decoder's own start microsecond came after it.
+func TestEngineBackupOrderIgnoresWallClock(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	decoderStart := float64(at.Unix()) - 1
+	started := backupRecord(at, "Started")
+	started.TimeUS, started.Monotonic = at.Add(time.Hour).UnixMicro(), decoderStart
+	for i, records := range [][]Record{{started}, nil} {
+		p := healthyProbe(at.Add(time.Duration(i)*10*time.Second), uint64(i)*1920000)
+		p.ActiveEnterMonotonic, p.Records = decoderStart, records
+		advance(t, &e, &s, p, at.Add(time.Duration(i)*10*time.Second))
+		if !s.Backup {
+			t.Fatalf("poll %d: the decoder start ended a backup started with it", i)
+		}
+	}
+	at = at.Add(20 * time.Second)
+	p := healthyProbe(at, 3840000)
+	p.MainPID, p.ActiveEnterMonotonic = 200, p.Monotonic-5
+	advance(t, &e, &s, p, at)
+	if s.Backup {
+		t.Fatal("a decoder restart after the backup start did not end it")
+	}
+}
+
+// A record from an earlier boot is backfill even when the wall clock puts it
+// inside the watch, and its backup start does not count.
+func TestEngineEarlierBootRecordIsBackfill(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	e.Started = at.Add(-time.Minute)
+	p := healthyProbe(at, 0)
+	earlier := backupRecord(at, "Started")
+	earlier.Boot = "earlier"
+	p.Records = []Record{earlier}
+	advance(t, &e, &s, p, at)
+	if s.Backup || !s.Incident.Historical || s.Incident.Records != 1 {
+		t.Fatalf("an earlier boot's backup start became live: %+v backup=%v", s.Incident, s.Backup)
+	}
+}
+
+// A backup start logged before the watchdog started is not live impact, and a
+// polling gap forgets it. A start from before the decoder start does not count.
+func TestEngineBacklogBackupStartIsNotLive(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	e.Started = at
+	decoderStart := float64(at.Add(-2 * time.Hour).Unix())
+	p := healthyProbe(at, 0)
+	p.ActiveEnterMonotonic, p.CaughtUp = decoderStart, false
+	p.Records = []Record{backupRecord(at.Add(-time.Hour), "Started")}
+	advance(t, &e, &s, p, at)
+	if !s.Incident.Historical || len(s.Outbox) != 0 {
+		t.Fatalf("a backlog backup start became live: %+v %q", s.Incident, subjects(&s))
+	}
+	at = at.Add(time.Minute)
+	p = healthyProbe(at, 1920000)
+	p.ActiveEnterMonotonic, p.CaughtUp = decoderStart, false
+	p.Records = []Record{backupRecord(at.Add(-3*time.Hour), "Started")}
+	advance(t, &e, &s, p, at)
+	if s.Backup || !s.Incident.Historical {
+		t.Fatalf("a polling gap kept the backup file playing: %+v", s.Incident)
 	}
 }

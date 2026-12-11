@@ -22,6 +22,10 @@ const freshBaselineReason = "no playback progress yet (fresh baseline)"
 
 var silenceSamples = regexp.MustCompile(`\b(\d+) samples silence played\b`)
 
+// decodeErrors mark a corrupt or overflowing stream. The decoder logs them
+// thousands of times a minute, so they count once per poll.
+var decodeErrors = []string{"Undecipherable code encountered", "samples instead of", "Packet buffer full", "No space left to store packets for recovery"}
+
 // errOutboxFull rejects a transition that needs a notification the queue cannot hold.
 var errOutboxFull = errors.New("watchdog outbox is full; cursor was not advanced")
 
@@ -88,6 +92,9 @@ type State struct {
 	LastPID         int         `json:"-"`
 	Stalled         int         `json:"-"`
 	ExplicitFaults  int         `json:"-"`
+	DecodeErrors    bool        `json:"-"` // the previous poll had decode errors
+	Backup          bool        `json:"-"` // the decoder is playing its backup file
+	BackupAt        float64     `json:"-"` // CLOCK_MONOTONIC of the newest backup start, stop or decoder start
 	NotHealthySince time.Time   `json:"-"`
 	Restarts        []time.Time `json:"-"` // observed decoder restarts within critical_window_seconds
 	Recent          []time.Time `json:"recent"`
@@ -168,13 +175,12 @@ func (e *Engine) Step(s *State, p *Probe, now time.Time) error {
 	if !continuous {
 		// A restart, a polling gap or Failed starts a fresh session. Its
 		// recovery clock restarts too, because impact or unknown always runs.
-		s.Stalled, s.ExplicitFaults, s.NotHealthySince = 0, 0, time.Time{}
+		s.Stalled, s.ExplicitFaults, s.DecodeErrors, s.NotHealthySince = 0, 0, false, time.Time{}
+		s.Backup, s.BackupAt = false, 0
 	}
 	e.observeService(s, p, now, continuous)
 	p.Reason = p.unknownReason()
-	for _, record := range p.Records {
-		e.record(s, record, now)
-	}
+	e.records(s, p, now)
 	starting := e.starting(s, p, now)
 	progress, fault := e.playback(s, p, continuous, starting)
 	if progress {
@@ -318,34 +324,96 @@ func (s *State) confirmFault(p *Probe, fault string, starting bool) string {
 	return fault
 }
 
-func (e *Engine) record(s *State, record Record, now time.Time) {
+func isDecodeError(message string) bool {
+	return slices.ContainsFunc(decodeErrors, func(m string) bool { return strings.Contains(message, m) })
+}
+
+const backupReason = "decoder switched to its backup file"
+
+// backupEvent keeps the newest backup event, so a replayed older record
+// cannot undo a newer start, stop or decoder start. Events are ordered by
+// CLOCK_MONOTONIC, which no wall-clock step moves. On a tie the later one in
+// journal order wins.
+func (s *State) backupEvent(at float64, playing bool) {
+	if at >= s.BackupAt {
+		s.BackupAt, s.Backup = at, playing
+	}
+}
+
+func (e *Engine) records(s *State, p *Probe, now time.Time) {
+	if p.Active != "unknown" && p.ActiveEnterMonotonic > s.BackupAt {
+		// A decoder start ends a backup file logged before it. A journal record
+		// wins a tie, so polling an unchanged activation keeps its state.
+		s.BackupAt, s.Backup = p.ActiveEnterMonotonic, false
+	}
+	decoding := false
+	for i := range p.Records {
+		record := &p.Records[i]
+		thisBoot := record.Boot == p.Boot
+		// Like explicit faults, decode errors are impact once two consecutive
+		// polls have them. A gap re-read repeats records already counted.
+		if !decoding && !p.Gap && isDecodeError(record.Message) {
+			decoding = true
+			if s.DecodeErrors {
+				e.journalImpact(s, record, now, "decoder reported decode errors or packet overflow", true, thisBoot)
+			}
+		}
+		e.record(s, record, now, thisBoot)
+	}
+	s.DecodeErrors = decoding
+	if s.Backup && p.CaughtUp {
+		// The backup file plays without further impact records; it is impact
+		// until it stops. A backlog may still hold its stop.
+		e.impact(s, now, "warning", backupReason, false)
+	}
+}
+
+func (e *Engine) record(s *State, record *Record, now time.Time, thisBoot bool) {
+	started := strings.Contains(record.Message, "Started backup file player")
+	if started || strings.Contains(record.Message, "Stopped backup file player") {
+		// A record from an earlier boot predates this boot's decoder start.
+		if thisBoot {
+			s.backupEvent(record.Monotonic, started)
+		}
+		// The stop is impact too, so the clean interval starts after it.
+		e.journalImpact(s, record, now, backupReason, false, thisBoot)
+	}
 	starvation := strings.Contains(record.Message, "Buffer empty")
 	impact := starvation
-	if match := silenceSamples.FindStringSubmatch(record.Message); len(match) == 2 {
-		n, err := strconv.ParseUint(match[1], 10, 64)
-		impact = impact || (err == nil && n > 0)
+	// The literal check skips the regexp for the bulk of fault-burst lines.
+	if strings.Contains(record.Message, "samples silence played") {
+		if match := silenceSamples.FindStringSubmatch(record.Message); len(match) == 2 {
+			n, err := strconv.ParseUint(match[1], 10, 64)
+			impact = impact || (err == nil && n > 0)
+		}
 	}
-	if !impact {
-		return
+	if impact {
+		e.journalImpact(s, record, now, "decoder reported buffer starvation or inserted silence", starvation, thisBoot)
 	}
+}
+
+// journalImpact applies impact logged at record. Counted impact escalates to
+// critical at critical_count within critical_window_seconds.
+func (e *Engine) journalImpact(s *State, record *Record, now time.Time, reason string, counted, thisBoot bool) {
 	eventTime := time.UnixMicro(record.TimeUS)
-	// A record from before this process started watching is backfill: it says
-	// what happened, not that an outage is live. A record logged while
-	// watching is live even if a backlog delays reading it.
-	historical := eventTime.Before(e.Started) || eventTime.After(now.Add(2*time.Second))
-	e.impact(s, eventTime, "warning", "decoder reported buffer starvation or inserted silence", historical)
+	// A record from before this process started watching, or from an earlier
+	// boot whatever its wall time, is backfill: it says what happened, not
+	// that an outage is live. A record logged while watching is live even if
+	// a backlog delays reading it.
+	historical := !thisBoot || eventTime.Before(e.Started) || eventTime.After(now.Add(2*time.Second))
+	e.impact(s, eventTime, "warning", reason, historical)
 	if s.Incident.Records == 0 {
 		s.Incident.FirstJournalCursor = record.Cursor
 	}
 	s.Incident.Records++
-	if starvation {
+	if counted {
 		s.Recent = slices.DeleteFunc(e.inWindow(s.Recent, eventTime), func(t time.Time) bool { return t.After(eventTime) })
 		// A gap re-read returns records already seen; count each one once.
 		if !slices.ContainsFunc(s.Recent, eventTime.Equal) {
 			s.Recent = append(s.Recent, eventTime)
 		}
 		if len(s.Recent) >= e.Config.CriticalCount {
-			e.impact(s, eventTime, "critical", fmt.Sprintf("decoder reported buffer starvation %d times within %s", len(s.Recent), seconds(e.Config.CriticalWindowSecs)), historical)
+			e.impact(s, eventTime, "critical", fmt.Sprintf("decoder reported buffer starvation or decode errors %d times within %s", len(s.Recent), seconds(e.Config.CriticalWindowSecs)), historical)
 		}
 		if len(s.Recent) > e.Config.CriticalCount {
 			s.Recent = s.Recent[len(s.Recent)-e.Config.CriticalCount:]
