@@ -21,7 +21,7 @@ type replay struct {
 // first critical alert, with only the timestamp and MESSAGE of each line.
 // MICROMPX_EVIDENCE_ZIP adds the full journals of the reviewed evidence ZIP.
 // The replay is offline: no network, audio device or mail sender takes part.
-func TestIncidentReplay(t *testing.T) {
+func TestIncidentEvidenceReplay(t *testing.T) {
 	replayJournal(t, os.DirFS("."), "testdata/boz-2026-10-19.log", 8*time.Hour+16*time.Minute, &replay{13, 1, 1, 1, 0, "07:58:30", "08:15:10", ""})
 	if path := os.Getenv("MICROMPX_EVIDENCE_ZIP"); path != "" {
 		archive, err := zip.OpenReader(path)
