@@ -198,7 +198,7 @@ echo -e "${GREEN}✓ Logs linked to RAM disk${NC}"
 LOGS_CRONJOB="0 0 * * * find '$RAMDISK_PATH' -type f -mtime +${LOG_RETENTION_DAYS} -delete"
 echo -e "${BLUE}►► Setting up log file deletion cronjob...${NC}"
 # Replace any existing log cleanup job, including the old find -L forms (quoted or not)
-(crontab -l 2>/dev/null | grep -vE "find (-L '?$LOG_DIR'?|'$RAMDISK_PATH') -type f -mtime \+" || true; echo "$LOGS_CRONJOB") | crontab -
+(crontab -l 2>/dev/null | grep -vF -e "find -L $LOG_DIR -type f -mtime +" -e "find -L '$LOG_DIR' -type f -mtime +" -e "find '$RAMDISK_PATH' -type f -mtime +" || true; echo "$LOGS_CRONJOB") | crontab -
 echo -e "${GREEN}✓ Log cleanup scheduled (${LOG_RETENTION_DAYS} day retention)${NC}"
 
 # Heartbeat monitoring
