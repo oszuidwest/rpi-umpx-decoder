@@ -153,6 +153,7 @@ type LocalProbe struct {
 	procRoot       string
 	machineIDPath  string
 	journalDirs    []string // nil uses the persistent and volatile journal directories
+	batchRecords   int      // zero uses maxRecords
 
 	skippedFile string // last logged notice of a damaged journal file journalctl skipped
 }
@@ -357,7 +358,7 @@ func (p *LocalProbe) journalctl(ctx context.Context, bookmark Bookmark, position
 	if err := cmd.Start(); err != nil {
 		return journalRead{}, fmt.Errorf("start journal reader: %w", err)
 	}
-	result, eof, readErr := parseJournal(pipe, bookmark)
+	result, eof, readErr := parseJournal(pipe, bookmark, cmp.Or(p.batchRecords, maxRecords))
 	if !eof {
 		// journalctl may still be writing; the exit status of a canceled
 		// reader says nothing about the journal.
@@ -438,7 +439,8 @@ func skippedPath(line string) (string, bool) {
 
 // parseJournal reports eof when it read all output, rather than stopping at
 // the batch budget or at a first line that is not the saved overlap entry.
-func parseJournal(input io.Reader, bookmark Bookmark) (journalRead, bool, error) {
+// A batch holds at most limit records.
+func parseJournal(input io.Reader, bookmark Bookmark, limit int) (journalRead, bool, error) {
 	result := journalRead{Bookmark: bookmark}
 	scanner := bufio.NewScanner(input)
 	scanner.Buffer(make([]byte, 4096), maxDocument)
@@ -450,7 +452,7 @@ func parseJournal(input io.Reader, bookmark Bookmark) (journalRead, bool, error)
 		// the budget cannot discard the batch.
 		if verified {
 			size += len(line) + 1
-			if size > maxBatchBytes || len(result.Records) >= maxRecords {
+			if size > maxBatchBytes || len(result.Records) >= limit {
 				return result, false, nil
 			}
 		}

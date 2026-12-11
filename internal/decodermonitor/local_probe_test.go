@@ -75,6 +75,10 @@ func testJournalDirs(t *testing.T) (dirs []string, machineIDPath string) {
 
 const testMachineID = "0123456789abcdef0123456789abcdef"
 
+// testBatch is the record limit of a journal batch in tests, so a backlog
+// over several batches stays small.
+const testBatch = 3
+
 func testLocalProbe(t *testing.T, journal string) LocalProbe {
 	t.Helper()
 	dirs, machineIDPath := testJournalDirs(t)
@@ -85,6 +89,7 @@ func testLocalProbe(t *testing.T, journal string) LocalProbe {
 		journalctlPath: fakeCommand(t, journal),
 		systemctlPath:  fakeCommand(t, "printf 'ActiveState=active\\nMainPID=100\\nActiveEnterTimestampMonotonic=100000000\\n'\n"),
 		procRoot:       testProcRoot(t),
+		batchRecords:   testBatch,
 	}
 }
 
@@ -159,17 +164,15 @@ exec tail -n +$((n+1)) '` + path + `'
 }
 
 // A poll reads further batches from where the last one stopped, up to
-// maxBatches, so a backlog of three batches is read in one poll. readBatches
-// is called without Read's five-second deadline, which a race-enabled run
-// could exceed.
+// maxBatches, so a backlog of three batches is read in one poll.
 func TestLocalProbeReadsBatchesUntilCaughtUp(t *testing.T) {
 	for _, tc := range []struct {
 		name          string
 		backlog, read int
 		caughtUp      bool
 	}{
-		{"three_batches", 3 * maxRecords, 3 * maxRecords, true},
-		{"batch_cap", (maxBatches + 1) * maxRecords, maxBatches * maxRecords, false},
+		{"three_batches", 3 * testBatch, 3 * testBatch, true},
+		{"batch_cap", (maxBatches + 1) * testBatch, maxBatches * testBatch, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			journal, bookmark := writeBacklog(t, tc.backlog)
@@ -190,11 +193,11 @@ func TestLocalProbeReadsBatchesUntilCaughtUp(t *testing.T) {
 // A skipped file that changed after the first batch's bookmark keeps the
 // poll incomplete, even when it is older than a later batch's bookmark.
 func TestLocalProbeBatchesKeepUnreadSkippedFile(t *testing.T) {
-	journal, bookmark := writeBacklog(t, 2*maxRecords)
-	changed := time.UnixMicro(anchorTime + 10)
+	journal, bookmark := writeBacklog(t, 2*testBatch)
+	changed := time.UnixMicro(anchorTime + 1)
 	p := testLocalProbe(t, skipNotices(t, changed, changed)+journal)
 	result, err := p.readBatches(t.Context(), bookmark)
-	if err != nil || !result.CaughtUp || len(result.Records) != 2*maxRecords || !result.Unread {
+	if err != nil || !result.CaughtUp || len(result.Records) != 2*testBatch || !result.Unread {
 		t.Fatalf("later batch cleared the unread skipped file: records=%d caught_up=%v unread=%v err=%v", len(result.Records), result.CaughtUp, result.Unread, err)
 	}
 }
@@ -203,7 +206,7 @@ func TestLocalProbeBatchesKeepUnreadSkippedFile(t *testing.T) {
 // batches already read are kept. The fake marks the start of the second
 // batch and the context ends right then, instead of at a fixed deadline.
 func TestLocalProbeDeadlineKeepsEarlierBatches(t *testing.T) {
-	journal, bookmark := writeBacklog(t, 2*maxRecords)
+	journal, bookmark := writeBacklog(t, 2*testBatch)
 	started := filepath.Join(t.TempDir(), "started")
 	p := testLocalProbe(t, `case "$*" in *--cursor=c0*) ;; *) : > '`+started+`'; exec sleep 30 ;; esac
 `+journal)
@@ -221,7 +224,7 @@ func TestLocalProbeDeadlineKeepsEarlierBatches(t *testing.T) {
 	if ctx.Err() == nil {
 		t.Fatal("the second batch never started")
 	}
-	if err != nil || result.JournalErr != nil || result.Gap || result.CaughtUp || len(result.Records) != maxRecords || result.Bookmark.Cursor != "c"+strconv.Itoa(maxRecords) {
+	if err != nil || result.JournalErr != nil || result.Gap || result.CaughtUp || len(result.Records) != testBatch || result.Bookmark.Cursor != "c"+strconv.Itoa(testBatch) {
 		t.Fatalf("deadline lost the first batch: records=%d caught_up=%v gap=%v bookmark=%v err=%v %v", len(result.Records), result.CaughtUp, result.Gap, result.Bookmark.Cursor, result.JournalErr, err)
 	}
 }
