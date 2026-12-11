@@ -752,6 +752,10 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 	if s.Backup || !s.Incident.CleanSince.Equal(start.Add(130*time.Second)) {
 		t.Fatalf("backup stop not observed or clean interval started early: %+v", s.Incident)
 	}
+	poll(14, Record{TimeUS: start.Add(10 * time.Second).UnixMicro(), Message: "info: Started backup file player"})
+	if s.Backup {
+		t.Fatal("a replayed older backup start undid the stop")
+	}
 }
 
 func TestEngineMatchesEachDecodeError(t *testing.T) {

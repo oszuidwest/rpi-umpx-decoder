@@ -94,6 +94,7 @@ type State struct {
 	ExplicitFaults  int         `json:"-"`
 	DecodeErrors    bool        `json:"-"` // the previous poll had decode errors
 	Backup          bool        `json:"-"` // the decoder is playing its backup file
+	BackupAt        time.Time   `json:"-"` // newest backup start, stop or decoder start
 	NotHealthySince time.Time   `json:"-"`
 	Restarts        []time.Time `json:"-"` // observed decoder restarts within critical_window_seconds
 	Recent          []time.Time `json:"recent"`
@@ -174,7 +175,8 @@ func (e *Engine) Step(s *State, p *Probe, now time.Time) error {
 	if !continuous {
 		// A restart, a polling gap or Failed starts a fresh session. Its
 		// recovery clock restarts too, because impact or unknown always runs.
-		s.Stalled, s.ExplicitFaults, s.DecodeErrors, s.Backup, s.NotHealthySince = 0, 0, false, false, time.Time{}
+		s.Stalled, s.ExplicitFaults, s.DecodeErrors, s.NotHealthySince = 0, 0, false, time.Time{}
+		s.Backup, s.BackupAt = false, time.Time{}
 	}
 	e.observeService(s, p, now, continuous)
 	p.Reason = p.unknownReason()
@@ -237,7 +239,6 @@ func (e *Engine) observeService(s *State, p *Probe, now time.Time, continuous bo
 	if continuous && s.LastPID > 0 && p.Active != "unknown" && p.MainPID != s.LastPID {
 		// A crash loop can reach RUNNING between restarts, so repeated restarts
 		// escalate like repeated buffer starvation.
-		s.Backup = false
 		s.Restarts = append(e.inWindow(s.Restarts, now), now)
 		if len(s.Restarts) >= e.Config.CriticalCount {
 			e.impact(s, now, "critical", fmt.Sprintf("decoder service restarting repeatedly (%d restarts within %s, latest MainPID %d → %d)", len(s.Restarts), seconds(e.Config.CriticalWindowSecs), s.LastPID, p.MainPID), false)
@@ -329,7 +330,19 @@ func isDecodeError(message string) bool {
 
 const backupReason = "decoder switched to its backup file"
 
+// backupEvent keeps the newest backup event, so a replayed older record
+// cannot undo a newer start, stop or decoder start.
+func (s *State) backupEvent(at time.Time, playing bool) {
+	if at.After(s.BackupAt) {
+		s.BackupAt, s.Backup = at, playing
+	}
+}
+
 func (e *Engine) records(s *State, p *Probe, now time.Time) {
+	if p.Active != "unknown" && p.ActiveEnterMonotonic > 0 && p.Monotonic > 0 {
+		// A decoder start ends a backup file logged before it.
+		s.backupEvent(now.Add(-time.Duration((p.Monotonic-p.ActiveEnterMonotonic)*float64(time.Second))), false)
+	}
 	decoding := false
 	for _, record := range p.Records {
 		// Like explicit faults, decode errors are impact once two consecutive
@@ -353,11 +366,11 @@ func (e *Engine) records(s *State, p *Probe, now time.Time) {
 func (e *Engine) record(s *State, record Record, now time.Time) {
 	switch {
 	case strings.Contains(record.Message, "Started backup file player"):
-		s.Backup = true
+		s.backupEvent(time.UnixMicro(record.TimeUS), true)
 		e.journalImpact(s, record, now, backupReason, false)
 	case strings.Contains(record.Message, "Stopped backup file player"):
 		// The stop is impact too, so the clean interval starts after it.
-		s.Backup = false
+		s.backupEvent(time.UnixMicro(record.TimeUS), false)
 		e.journalImpact(s, record, now, backupReason, false)
 	}
 	starvation := strings.Contains(record.Message, "Buffer empty")
