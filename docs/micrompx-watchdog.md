@@ -163,7 +163,7 @@ The test suite replays a short excerpt of the 2026-10-19 BoZ journal. To replay 
 
 ```sh
 MICROMPX_EVIDENCE_ZIP=/absolute/path/to/micrompx-evidence-2026-10-19-redacted.zip \
-  go test -run TestIncidentReplay -v ./internal/decodermonitor
+  go test -run TestIncidentEvidenceReplay -v ./internal/decodermonitor
 ```
 
 Validate the installed systemd version, journal access/retention/rate limits, stable ALSA device identity and pointer progression under the actual service sandbox. Exercise queue persistence, monitor restart, missing cursors, command timeouts and unchanged-pointer snapshots in tests or a spare Pi. Do not freeze or restart an on-air decoder to test monitoring. Check the M365 permission scope and delivery/retry behaviour in a designated test mailbox before enabling production recipients.
