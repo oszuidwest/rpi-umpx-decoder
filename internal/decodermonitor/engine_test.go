@@ -772,21 +772,45 @@ func TestEngineMatchesEachDecodeError(t *testing.T) {
 	}
 }
 
-// A backup start read from a backlog that may still hold its stop is not live
-// impact, and a polling gap forgets it.
+// A wall-clock step does not move the decoder start past a newer backup start.
+func TestEngineClockStepKeepsBackupFile(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	e.Started = at
+	for i, step := range []time.Duration{0, 0, 10 * time.Second} {
+		p := healthyProbe(at.Add(time.Duration(i)*10*time.Second), uint64(i)*1920000)
+		p.ActiveEnterMonotonic, p.Sampled = float64(at.Unix()), p.Sampled.Add(step)
+		if i == 1 {
+			p.Records = []Record{{TimeUS: at.Add(time.Second).UnixMicro(), Message: "info: Started backup file player"}}
+		}
+		advance(t, &e, &s, p, p.Sampled)
+	}
+	if !s.Backup {
+		t.Fatal("a clock step ended the backup file")
+	}
+}
+
+// A backup start logged before the watchdog started is not live impact, and a
+// polling gap forgets it but still dates the decoder start.
 func TestEngineBacklogBackupStartIsNotLive(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine()
 	at := time.Now()
 	e.Started = at
+	decoderStart := float64(at.Add(-2 * time.Hour).Unix())
 	p := healthyProbe(at, 0)
-	p.CaughtUp, p.Records = false, []Record{{TimeUS: at.Add(-time.Hour).UnixMicro(), Message: "info: Started backup file player"}}
+	p.ActiveEnterMonotonic, p.CaughtUp = decoderStart, false
+	p.Records = []Record{{TimeUS: at.Add(-time.Hour).UnixMicro(), Message: "info: Started backup file player"}}
 	advance(t, &e, &s, p, at)
 	if !s.Incident.Historical || len(s.Outbox) != 0 {
 		t.Fatalf("a backlog backup start became live: %+v %q", s.Incident, subjects(&s))
 	}
 	at = at.Add(time.Minute)
-	advance(t, &e, &s, healthyProbe(at, 1920000), at)
+	p = healthyProbe(at, 1920000)
+	p.ActiveEnterMonotonic, p.CaughtUp = decoderStart, false
+	p.Records = []Record{{TimeUS: at.Add(-3 * time.Hour).UnixMicro(), Message: "info: Started backup file player"}}
+	advance(t, &e, &s, p, at)
 	if s.Backup || !s.Incident.Historical {
 		t.Fatalf("a polling gap kept the backup file playing: %+v", s.Incident)
 	}

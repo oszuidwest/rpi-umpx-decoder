@@ -95,6 +95,7 @@ type State struct {
 	DecodeErrors    bool        `json:"-"` // the previous poll had decode errors
 	Backup          bool        `json:"-"` // the decoder is playing its backup file
 	BackupAt        time.Time   `json:"-"` // newest backup start, stop or decoder start
+	DecoderStart    float64     `json:"-"` // ActiveEnterMonotonic of the decoder start in BackupAt's ordering
 	NotHealthySince time.Time   `json:"-"`
 	Restarts        []time.Time `json:"-"` // observed decoder restarts within critical_window_seconds
 	Recent          []time.Time `json:"recent"`
@@ -176,7 +177,7 @@ func (e *Engine) Step(s *State, p *Probe, now time.Time) error {
 		// A restart, a polling gap or Failed starts a fresh session. Its
 		// recovery clock restarts too, because impact or unknown always runs.
 		s.Stalled, s.ExplicitFaults, s.DecodeErrors, s.NotHealthySince = 0, 0, false, time.Time{}
-		s.Backup, s.BackupAt = false, time.Time{}
+		s.Backup, s.BackupAt, s.DecoderStart = false, time.Time{}, 0
 	}
 	e.observeService(s, p, now, continuous)
 	p.Reason = p.unknownReason()
@@ -340,8 +341,10 @@ func (s *State) backupEvent(at time.Time, playing bool) {
 }
 
 func (e *Engine) records(s *State, p *Probe, now time.Time) {
-	if p.Active != "unknown" && p.ActiveEnterMonotonic > 0 && p.Monotonic > 0 {
-		// A decoder start ends a backup file logged before it.
+	if p.Active != "unknown" && p.ActiveEnterMonotonic > 0 && p.Monotonic > 0 && p.ActiveEnterMonotonic != s.DecoderStart {
+		// A decoder start ends a backup file logged before it. It is dated
+		// once, so a later clock step cannot move it past a newer backup start.
+		s.DecoderStart = p.ActiveEnterMonotonic
 		s.backupEvent(p.Sampled.Add(-time.Duration((p.Monotonic-p.ActiveEnterMonotonic)*float64(time.Second))), false)
 	}
 	decoding := false
