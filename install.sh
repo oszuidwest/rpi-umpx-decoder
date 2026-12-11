@@ -140,7 +140,7 @@ else
   echo -e "${YELLOW}User 'micrompx' already exists.${NC}"
 fi
 
-if groups micrompx | grep -q '\baudio\b' > /dev/null; then
+if [[ " $(id -nG micrompx) " == *" audio "* ]]; then
   echo -e "${YELLOW}User 'micrompx' already in audio group.${NC}"
 else
   usermod -aG audio micrompx > /dev/null
