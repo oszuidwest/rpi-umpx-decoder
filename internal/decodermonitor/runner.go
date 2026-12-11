@@ -26,7 +26,7 @@ type Runner struct {
 	started    time.Time // set by Run before the first probe; see Engine.Started
 	blocked    bool      // the last poll could not queue a notification
 	lastReason string    // only committed polls; a restart logs the current reason again
-	unsaved    bool      // the last delivery result may not be on disk; mailLoop only
+	unsaved    bool      // no state write has succeeded since the last failure or start; mailLoop only
 }
 
 // Run owns and joins its worker. Errors stop only the watchdog, never MicroMPX.
@@ -35,6 +35,7 @@ func (r *Runner) Run(ctx context.Context) error {
 		return fmt.Errorf("watchdog requires a store, probe and configured mail sender")
 	}
 	r.started = time.Now()
+	r.unsaved = true // a restart while state writes fail must not resend mail
 	ctx, cancel := context.WithCancel(ctx)
 	var workers sync.WaitGroup
 	workers.Go(func() { r.mailLoop(ctx) })
