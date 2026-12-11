@@ -714,7 +714,7 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, s := testEngine()
+	e, s := testEngine(func(c *Config) { c.RecoverySeconds = 60 })
 	start := time.UnixMicro(journal.Records[0].TimeUS).Truncate(10 * time.Second).Add(-20 * time.Second)
 	var frame uint64
 	poll := func(i int, records ...Record) {
@@ -741,22 +741,22 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 		t.Fatalf("decode errors or backup file not reported: %+v backup=%d", s.Incident, s.BackupPID)
 	}
 	// The backup file keeps the incident open without new impact records.
-	for i := 5; i <= 202; i++ {
+	for i := 5; i <= 12; i++ {
 		poll(i)
 	}
 	if s.Incident.ID == 0 {
 		t.Fatalf("incident recovered while the backup file played: %q", subjects(&s))
 	}
 	restarted := s
-	at := start.Add(2030 * time.Second)
+	at := start.Add(130 * time.Second)
 	p := healthyProbe(at, 0)
 	p.MainPID, p.PCM.Owner = 704, 704
 	advance(t, &e, &restarted, p, at)
 	if restarted.BackupPID != 0 {
 		t.Fatal("a new decoder process still counts as playing the backup file")
 	}
-	poll(203, Record{TimeUS: start.Add(2025 * time.Second).UnixMicro(), PID: 703, Message: "info: Stopped backup file player"})
-	for i := 204; i <= 294; i++ {
+	poll(13, Record{TimeUS: start.Add(125 * time.Second).UnixMicro(), PID: 703, Message: "info: Stopped backup file player"})
+	for i := 14; i <= 20; i++ {
 		poll(i)
 	}
 	if got := subjects(&s); s.Incident.ID != 0 || !strings.HasPrefix(got[len(got)-1], "[RECOVERY]") {

@@ -22,9 +22,9 @@ const freshBaselineReason = "no playback progress yet (fresh baseline)"
 
 var silenceSamples = regexp.MustCompile(`\b(\d+) samples silence played\b`)
 
-// decodeError matches a corrupt or overflowing stream. The decoder logs these
+// decodeErrors mark a corrupt or overflowing stream. The decoder logs them
 // thousands of times a minute, so they count once per poll.
-var decodeError = regexp.MustCompile(`Undecipherable code encountered|samples instead of|Packet buffer full|No space left to store packets for recovery`)
+var decodeErrors = []string{"Undecipherable code encountered", "samples instead of", "Packet buffer full", "No space left to store packets for recovery"}
 
 // errOutboxFull rejects a transition that needs a notification the queue cannot hold.
 var errOutboxFull = errors.New("watchdog outbox is full; cursor was not advanced")
@@ -314,12 +314,18 @@ func (s *State) confirmFault(p *Probe, fault string, starting bool) string {
 		p.because("decoder starting (" + fault + ")")
 		return ""
 	}
-	s.ExplicitFaults = min(s.ExplicitFaults+1, explicitFaultChecks)
-	if s.ExplicitFaults < explicitFaultChecks {
+	if !confirmed(&s.ExplicitFaults) {
 		p.because(fault + " (awaiting confirmation)")
 		return ""
 	}
 	return fault
+}
+
+// confirmed counts one more consecutive poll with a fault and reports whether
+// that confirms it.
+func confirmed(polls *int) bool {
+	*polls = min(*polls+1, explicitFaultChecks)
+	return *polls == explicitFaultChecks
 }
 
 const backupReason = "decoder is playing its backup file"
@@ -328,10 +334,9 @@ func (e *Engine) records(s *State, p *Probe, now time.Time) {
 	decoding := false
 	for _, record := range p.Records {
 		// Like explicit faults, decode errors are impact once two consecutive polls have them.
-		if !decoding && decodeError.MatchString(record.Message) {
+		if !decoding && slices.ContainsFunc(decodeErrors, func(m string) bool { return strings.Contains(record.Message, m) }) {
 			decoding = true
-			s.DecodeErrors = min(s.DecodeErrors+1, explicitFaultChecks)
-			if s.DecodeErrors == explicitFaultChecks {
+			if confirmed(&s.DecodeErrors) {
 				e.journalImpact(s, record, now, "decoder reported decode errors or packet overflow", true)
 			}
 		}
