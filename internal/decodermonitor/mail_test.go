@@ -2,11 +2,14 @@ package decodermonitor
 
 import (
 	"context"
+	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -116,6 +119,45 @@ func TestGraphFailureDoesNotExposeSecrets(t *testing.T) {
 			err := client.SendMail(t.Context(), "Test", "Body")
 			if err == nil || strings.Contains(err.Error(), "sensitive") || strings.Contains(err.Error(), config.ClientSecret) {
 				t.Fatalf("failure was accepted or secret exposed: %v", err)
+			}
+		})
+	}
+}
+
+// Failures name the Graph or AADSTS error code and the transport error kind,
+// never the body or the URL.
+func TestGraphFailureNamesCodeAndKind(t *testing.T) {
+	for _, tc := range []struct {
+		name, tokenBody, mailBody string
+		transport                 error
+		want                      string
+	}{
+		{"aadsts", `{"error":"invalid_client","error_description":"AADSTS7000215: Invalid client secret. AADSTS1"}`, "", nil,
+			"M365 request rejected (HTTP 401, AADSTS7000215)"},
+		{"graph", "", `{"error":{"code":"ErrorInvalidRecipients","message":"sensitive"}}`, nil,
+			"M365 request rejected (HTTP 400, ErrorInvalidRecipients)"},
+		{"unsafe_code", "", `{"error":{"code":"sensitive code","message":"sensitive"}}`, nil, "M365 request rejected (HTTP 400)"},
+		{"dns", "", "", &net.DNSError{Err: "sensitive", Name: "sensitive"}, "M365 request failed (dns)"},
+		{"tls", "", "", &tls.CertificateVerificationError{Err: errors.New("sensitive")}, "M365 request failed (tls)"},
+		{"timeout", "", "", os.ErrDeadlineExceeded, "M365 request failed (timeout)"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			config := testEmail()
+			client := newGraphSender(&config)
+			client.client.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				switch {
+				case tc.transport != nil:
+					return nil, tc.transport
+				case tc.tokenBody != "":
+					return mailResponse(401, tc.tokenBody), nil
+				case r.URL.String() == client.tokenURL:
+					return mailResponse(200, `{"access_token":"t","token_type":"Bearer","expires_in":3600}`), nil
+				}
+				return mailResponse(400, tc.mailBody), nil
+			})
+			if err := client.SendMail(t.Context(), "Test", "Body"); err == nil || err.Error() != tc.want {
+				t.Fatalf("got %v, want %q", err, tc.want)
 			}
 		})
 	}

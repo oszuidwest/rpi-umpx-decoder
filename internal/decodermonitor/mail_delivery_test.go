@@ -68,8 +68,14 @@ func TestMessageRejectionDeadLettersAndRestart(t *testing.T) {
 	if err := runner.deliver(t.Context(), at); err != nil {
 		t.Fatal(err)
 	}
-	if !runner.ready(at) || accepted != 1 {
-		t.Fatal("next mail was not accepted after the dead letter")
+	// The dead letter stops the heartbeat for an hour. A restart requires
+	// fresh observations before any heartbeat.
+	later := at.Add(time.Hour)
+	if err := runner.Store.Update(func(s *State) error { s.LastObserved = later; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if accepted != 1 || runner.ready(later.Add(-time.Second)) || !runner.ready(later) {
+		t.Fatal("next mail not accepted, or heartbeat not held for an hour after the dead letter")
 	}
 	restartMailRunner(t, &runner)
 	s, err := runner.Store.Snapshot()
@@ -175,13 +181,6 @@ func checkDeadLetter(t *testing.T, r *Runner, mail *Mail, status int, at time.Ti
 	if d.ID != mail.ID || d.Subject != mail.Subject || d.Body != mail.Body || d.IncidentID != mail.IncidentID ||
 		d.Attempts != maxMailAttempts || d.Status != status || !d.Created.Equal(mail.Created) || !d.Failed.Equal(at) {
 		t.Fatalf("incomplete dead letter: %+v", d)
-	}
-	// A restart requires fresh observations before any heartbeat.
-	if err := r.Store.Update(func(s *State) error { s.LastObserved = at; return nil }); err != nil {
-		t.Fatal(err)
-	}
-	if !r.ready(at) {
-		t.Fatalf("heartbeat withheld after HTTP %d dead letter", status)
 	}
 }
 
@@ -306,9 +305,15 @@ func TestDeadLetterLogRequiresCommit(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(path, "keep"), nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r := Runner{Config: cfg, Store: store, Sender: &fakeSender{err: &deliveryError{status: 400}}}
-	if err := r.deliver(t.Context(), at); err == nil {
-		t.Fatal("failed dead-letter commit was acknowledged")
+	sender := &fakeSender{err: &deliveryError{status: 400}}
+	r := Runner{Config: cfg, Store: store, Sender: sender}
+	for range 2 {
+		if err := r.deliver(t.Context(), at); err == nil {
+			t.Fatal("failed dead-letter commit was acknowledged")
+		}
+	}
+	if sender.calls != 1 {
+		t.Fatalf("mail sent %d times while its result could not be stored", sender.calls)
 	}
 	if strings.Contains(logs.String(), "dead-lettered") {
 		t.Fatal("uncommitted dead letter was logged")
