@@ -257,7 +257,7 @@ esac
 		if !slices.Contains(args, "--unit=micrompx.service") {
 			t.Fatalf("read %d is not scoped to the decoder unit: %q", i, args)
 		}
-		if !slices.Contains(args, "--output-fields=MESSAGE") {
+		if !slices.Contains(args, "--output-fields=MESSAGE,_PID") {
 			t.Fatalf("read %d omitted MESSAGE output restriction: %q", i, args)
 		}
 		if slices.Contains(args, "--all") {
@@ -501,7 +501,7 @@ exit 0
 				t.Fatalf("expected %d reads: %q", tc.calls, calls)
 			}
 			args := strings.Split(strings.TrimSpace(calls[1]), "\n")
-			for _, arg := range []string{"--unit=micrompx.service", "--output=json", "--output-fields=MESSAGE", "--lines=1"} {
+			for _, arg := range []string{"--unit=micrompx.service", "--output=json", "--output-fields=MESSAGE,_PID", "--lines=1"} {
 				if !slices.Contains(args, arg) {
 					t.Fatalf("latest entry read omitted %s: %q", arg, args)
 				}

@@ -3,6 +3,7 @@ package decodermonitor
 import (
 	"errors"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -677,7 +678,7 @@ func TestEngineStarvationEscalationNamesItsReason(t *testing.T) {
 	p := healthyProbe(at, 0)
 	p.Records = []Record{impactRecord(at.Add(-2 * time.Second)), impactRecord(at.Add(-time.Second)), impactRecord(at)}
 	advance(t, &e, &s, p, at)
-	want := "decoder reported buffer starvation 3 times within 1m0s"
+	want := "decoder reported buffer starvation or decode errors 3 times within 1m0s"
 	if s.Incident.Severity != "critical" || s.Incident.Reason != want {
 		t.Fatalf("escalation kept the earlier reason: %+v", s.Incident)
 	}
@@ -697,5 +698,68 @@ func TestEngineFutureRecordIsHistorical(t *testing.T) {
 	advance(t, &e, &s, p, at)
 	if got := subjects(&s); !s.Incident.Historical || len(got) != 1 || !strings.HasPrefix(got[0], "[RETROSPECTIVE WARNING]") {
 		t.Fatalf("future record announced as live: %+v %q", s.Incident, got)
+	}
+}
+
+// The Bergen op Zoom journal at the start of the 2026-12-10 incident, sampled:
+// decode errors every half second, then the switch to the backup file.
+func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
+	t.Parallel()
+	file, err := os.Open("testdata/boz-2026-12-10-decode-errors.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = file.Close() }()
+	journal, _, err := parseJournal(file, Bookmark{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, s := testEngine()
+	start := time.UnixMicro(journal.Records[0].TimeUS).Truncate(10 * time.Second).Add(-20 * time.Second)
+	var frame uint64
+	poll := func(i int, records ...Record) {
+		at := start.Add(time.Duration(i) * 10 * time.Second)
+		frame += 1920000
+		p := healthyProbe(at, frame)
+		p.MainPID, p.PCM.Owner = 703, 703
+		for len(journal.Records) > 0 && journal.Records[0].TimeUS <= at.UnixMicro() {
+			p.Records = append(p.Records, journal.Records[0])
+			journal.Records = journal.Records[1:]
+		}
+		p.Records = append(p.Records, records...)
+		advance(t, &e, &s, p, at)
+	}
+	poll(0)
+	poll(1, Record{TimeUS: start.Add(5 * time.Second).UnixMicro(), PID: 703, Message: "critical: Packet buffer full... ignoring packet 1"})
+	poll(2)
+	poll(3)
+	if s.Incident.ID != 0 {
+		t.Fatalf("polls with decode errors that do not follow each other opened an incident: %+v", s.Incident)
+	}
+	poll(4)
+	if s.Incident.Reason != "decoder reported decode errors or packet overflow" || s.BackupPID != 703 {
+		t.Fatalf("decode errors or backup file not reported: %+v backup=%d", s.Incident, s.BackupPID)
+	}
+	// The backup file keeps the incident open without new impact records.
+	for i := 5; i <= 202; i++ {
+		poll(i)
+	}
+	if s.Incident.ID == 0 {
+		t.Fatalf("incident recovered while the backup file played: %q", subjects(&s))
+	}
+	restarted := s
+	at := start.Add(2030 * time.Second)
+	p := healthyProbe(at, 0)
+	p.MainPID, p.PCM.Owner = 704, 704
+	advance(t, &e, &restarted, p, at)
+	if restarted.BackupPID != 0 {
+		t.Fatal("a new decoder process still counts as playing the backup file")
+	}
+	poll(203, Record{TimeUS: start.Add(2025 * time.Second).UnixMicro(), PID: 703, Message: "info: Stopped backup file player"})
+	for i := 204; i <= 294; i++ {
+		poll(i)
+	}
+	if got := subjects(&s); s.Incident.ID != 0 || !strings.HasPrefix(got[len(got)-1], "[RECOVERY]") {
+		t.Fatalf("incident did not recover after the backup file stopped: %q", got)
 	}
 }
