@@ -41,9 +41,12 @@ type Incident struct {
 	FirstJournalCursor string    `json:"first_journal_cursor,omitempty"`
 	Records            int64     `json:"records"`
 	Historical         bool      `json:"historical"`
+	Restarts           int       `json:"restarts,omitzero"` // decoder restarts or stops during this incident
 	// What the last notice announced; a difference is news, not a reminder.
+	// The first restart is news; later ones wait for the next reminder.
 	NoticedSeverity   string `json:"noticed_severity"`
 	NoticedHistorical bool   `json:"noticed_historical"`
+	NoticedRestarts   int    `json:"noticed_restarts,omitzero"`
 }
 
 // Mail carries no credentials and has a stable ID for at-least-once delivery.
@@ -224,7 +227,11 @@ func (e *Engine) recover(s *State, now time.Time, playbackOK bool) error {
 	if now.Sub(s.Incident.CleanSince) < seconds(e.Config.RecoverySeconds) {
 		return nil
 	}
-	body := fmt.Sprintf("Incident %d: no new decoder-impact messages during %s of current observations, with playback pointers progressing. Last impact: %s.\nThis is not a measurement of RF or programme audio.", s.Incident.ID, seconds(e.Config.RecoverySeconds), s.Incident.LastImpact.Format(time.RFC3339))
+	body := fmt.Sprintf("Incident %d: no new decoder-impact messages during %s of current observations, with playback pointers progressing. Last impact: %s.\n", s.Incident.ID, seconds(e.Config.RecoverySeconds), s.Incident.LastImpact.Format(time.RFC3339))
+	if s.Incident.Restarts > 0 {
+		body += fmt.Sprintf("Decoder restarts or stops: %d\n", s.Incident.Restarts)
+	}
+	body += "This is not a measurement of RF or programme audio."
 	if err := e.enqueue(s, now, "[RECOVERY] Decoder impact observations cleared", body, 0); err != nil {
 		return err
 	}
@@ -245,6 +252,7 @@ func (e *Engine) observeService(s *State, p *Probe, now time.Time, continuous bo
 		} else {
 			e.impact(s, now, "warning", fmt.Sprintf("decoder service restarted or stopped (MainPID %d → %d)", s.LastPID, p.MainPID), false)
 		}
+		s.Incident.Restarts++
 	}
 }
 
@@ -450,7 +458,7 @@ func (e *Engine) notice(s *State, caughtUp bool, now time.Time) error {
 	if i.ID == 0 || (!caughtUp && i.Historical) {
 		return nil
 	}
-	changed := i.LastNotice.IsZero() || i.NoticedSeverity != i.Severity || i.NoticedHistorical != i.Historical
+	changed := i.LastNotice.IsZero() || i.NoticedSeverity != i.Severity || i.NoticedHistorical != i.Historical || (i.NoticedRestarts == 0 && i.Restarts > 0)
 	reminder := s.observing() && now.Sub(i.LastNotice) >= seconds(e.Config.ReminderSeconds)
 	if !changed && (!reminder || slices.ContainsFunc(s.Outbox, func(m Mail) bool { return m.IncidentID == i.ID })) {
 		return nil
@@ -463,12 +471,15 @@ func (e *Engine) notice(s *State, caughtUp bool, now time.Time) error {
 		label = "REMINDER " + label
 	}
 	body := fmt.Sprintf("Incident %d\nReason: %s\nFirst impact: %s\nLast impact: %s\nImpact log records: %d (not independent physical dropouts)\nSeverity: %s\n", i.ID, i.Reason, i.Opened.Format(time.RFC3339), i.LastImpact.Format(time.RFC3339), i.Records, i.Severity)
+	if i.Restarts > 0 {
+		body += fmt.Sprintf("Decoder restarts or stops: %d\n", i.Restarts)
+	}
 	if i.FirstJournalCursor != "" {
 		body += "Export journal records:\njournalctl -u micrompx.service --cursor='" + strings.ReplaceAll(i.FirstJournalCursor, "'", "'\\''") + "'\n"
 	}
 	if err := e.enqueue(s, now, "["+label+"] MicroMPX decoder incident", body, i.ID); err != nil {
 		return err
 	}
-	i.LastNotice, i.NoticedSeverity, i.NoticedHistorical = now, i.Severity, i.Historical
+	i.LastNotice, i.NoticedSeverity, i.NoticedHistorical, i.NoticedRestarts = now, i.Severity, i.Historical, i.Restarts
 	return nil
 }

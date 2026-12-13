@@ -205,7 +205,7 @@ func TestEngineRestartWarningAndRecovery(t *testing.T) {
 					t.Fatalf("restart recovered before 15 minutes of progress at %ds", elapsed)
 				}
 			}
-			if s.Incident.ID != 0 || len(s.Outbox) != 2 || !strings.HasPrefix(s.Outbox[1].Subject, "[RECOVERY]") {
+			if s.Incident.ID != 0 || len(s.Outbox) != 2 || !strings.HasPrefix(s.Outbox[1].Subject, "[RECOVERY]") || !strings.Contains(s.Outbox[1].Body, "Decoder restarts or stops: 1\n") {
 				t.Fatalf("restart failed to recover after clean interval: %+v", s)
 			}
 		})
@@ -356,4 +356,45 @@ func TestEngineRestartsOutsideCriticalWindowStayWarning(t *testing.T) {
 	if pid != 100+3 || s.Incident.Severity != "warning" || len(s.Restarts) != 1 {
 		t.Fatalf("restarts outside the critical window escalated: pid=%d %+v restarts=%v", pid, s.Incident, s.Restarts)
 	}
+}
+
+// A restart during a critical incident is news once; a later one, outside the
+// restart window, shows in the next reminder.
+func TestEngineRestartDuringCriticalIncident(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	advance(t, &e, &s, healthyProbe(at, 0), at)
+	p := healthyProbe(at.Add(10*time.Second), 1920000)
+	p.Records = []Record{impactRecord(at.Add(time.Second)), impactRecord(at.Add(2 * time.Second)), impactRecord(at.Add(3 * time.Second))}
+	advance(t, &e, &s, p, at.Add(10*time.Second))
+	if s.Incident.Severity != "critical" || len(s.Outbox) != 1 {
+		t.Fatalf("starvation not critical: %+v", s)
+	}
+	s.Outbox = nil
+	for elapsed := 20; elapsed <= 1000; elapsed += 10 {
+		pid := 200 // restarts at 20 s and 100 s
+		if elapsed >= 100 {
+			pid = 300
+		}
+		now := at.Add(seconds(elapsed))
+		p := healthyProbe(now, uint64(elapsed)*192000)
+		p.MainPID, p.PCM.Owner = pid, pid
+		advance(t, &e, &s, p, now)
+		switch {
+		case elapsed == 20:
+			if len(s.Outbox) != 1 || !strings.HasPrefix(s.Outbox[0].Subject, "[CRITICAL]") || !strings.Contains(s.Outbox[0].Body, "Decoder restarts or stops: 1\n") {
+				t.Fatalf("first restart during a critical incident not reported at once: %+v", s.Outbox)
+			}
+		case len(s.Outbox) > 0 && elapsed < 900:
+			t.Fatalf("a later restart was reported before the reminder at %ds: %q", elapsed, subjects(&s))
+		case len(s.Outbox) > 0:
+			if !strings.HasPrefix(s.Outbox[0].Subject, "[REMINDER CRITICAL]") || !strings.Contains(s.Outbox[0].Body, "Decoder restarts or stops: 2\n") {
+				t.Fatalf("reminder lacks the restart count: %+v", s.Outbox)
+			}
+			return
+		}
+		s.Outbox = nil
+	}
+	t.Fatal("no reminder")
 }
