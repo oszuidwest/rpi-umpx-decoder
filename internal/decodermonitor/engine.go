@@ -351,11 +351,12 @@ func (e *Engine) records(s *State, p *Probe, now time.Time) {
 		record := &p.Records[i]
 		thisBoot := record.Boot == p.Boot
 		// Like explicit faults, decode errors are impact once two consecutive
-		// polls have them. A gap re-read repeats records already counted.
-		if !decoding && !p.Gap && isDecodeError(record.Message) {
+		// polls of this boot have them. A gap re-read repeats records already
+		// counted.
+		if !decoding && !p.Gap && thisBoot && isDecodeError(record.Message) {
 			decoding = true
 			if s.DecodeErrors {
-				e.journalImpact(s, record, now, "decoder reported decode errors or packet overflow", true, thisBoot)
+				e.journalImpact(s, record, now, "decoder reported decode errors or packet overflow", true, true)
 			}
 		}
 		e.record(s, record, now, thisBoot)

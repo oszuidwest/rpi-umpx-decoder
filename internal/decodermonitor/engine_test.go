@@ -832,6 +832,31 @@ func TestEngineEarlierBootRecordIsBackfill(t *testing.T) {
 	}
 }
 
+// Decode errors are confirmed within this boot: an earlier boot's backlog
+// neither arms the confirmation nor takes a live error's place.
+func TestEngineDecodeErrorsConfirmWithinBoot(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	e.Started = at
+	decode := func(at time.Time, boot string) Record {
+		return Record{TimeUS: at.UnixMicro(), Boot: boot, Message: "error: Undecipherable code encountered"}
+	}
+	for i, records := range [][]Record{
+		{decode(at, "earlier")},
+		{decode(at.Add(10*time.Second), "")},
+		{decode(at.Add(15*time.Second), "earlier"), decode(at.Add(20*time.Second), "")},
+	} {
+		now := at.Add(time.Duration(i) * 10 * time.Second)
+		p := healthyProbe(now, uint64(i)*1920000)
+		p.Records = records
+		advance(t, &e, &s, p, now)
+		if live := s.Incident.ID != 0 && !s.Incident.Historical; live != (i == 2) || s.Incident.Records != []int{0, 0, 1}[i] {
+			t.Fatalf("poll %d: live incident %v: %+v", i, live, s.Incident)
+		}
+	}
+}
+
 // A backup start logged before the watchdog started is not live impact, and a
 // polling gap forgets it. A start from before the decoder start does not count.
 func TestEngineBacklogBackupStartIsNotLive(t *testing.T) {
