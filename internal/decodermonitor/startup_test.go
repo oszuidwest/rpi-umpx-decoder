@@ -358,21 +358,31 @@ func TestEngineRestartsOutsideCriticalWindowStayWarning(t *testing.T) {
 	}
 }
 
-// The first restart during a critical incident is news; a later one is not.
+// The first restart during a critical incident is news; a later one, outside
+// the restart window, only raises the count in the next reminder.
 func TestEngineRestartDuringCriticalIncident(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine()
 	at := time.Now()
 	s.Incident = Incident{ID: 1, Opened: at, LastNotice: at, Severity: "critical", NoticedSeverity: "critical", Reason: "decoder reported buffer starvation"}
 	s.NextID = 1
-	advance(t, &e, &s, healthyProbe(at, 0), at)
-	for i, pid := range []int{200, 300} {
-		now := at.Add(time.Duration(i+1) * 10 * time.Second)
-		p := healthyProbe(now, uint64(i+1)*1920000)
+	pid := 100
+	for elapsed := 0; elapsed <= 930; elapsed += 10 { // restarts at 10 s and at 910 s, when the reminder is due
+		if elapsed == 10 || elapsed == 910 {
+			pid += 100
+		}
+		now := at.Add(seconds(elapsed))
+		p := healthyProbe(now, uint64(elapsed)*192000)
 		p.MainPID, p.PCM.Owner = pid, pid
 		advance(t, &e, &s, p, now)
+		if elapsed == 10 {
+			if got := subjects(&s); len(got) != 1 || !strings.HasPrefix(got[0], "[CRITICAL]") || !strings.Contains(s.Outbox[0].Body, "Decoder restarts or stops: 1\n") {
+				t.Fatalf("first restart not reported at once: %q", got)
+			}
+			s.Outbox = nil
+		}
 	}
-	if got := subjects(&s); s.Incident.Restarts != 2 || len(got) != 1 || !strings.HasPrefix(got[0], "[CRITICAL]") || !strings.Contains(s.Outbox[0].Body, "Decoder restarts or stops: 1\n") {
-		t.Fatalf("want one immediate notice for the first restart only: %q %+v", got, s.Incident)
+	if got := subjects(&s); len(got) != 1 || !strings.HasPrefix(got[0], "[REMINDER CRITICAL]") || !strings.Contains(s.Outbox[0].Body, "Decoder restarts or stops: 2\n") {
+		t.Fatalf("later restart not in the reminder only: %q", got)
 	}
 }
