@@ -47,8 +47,8 @@ If you enable heartbeat monitoring during installation, the system will perform 
 
 # Optional local Go watchdog
 
-For M365 email alerts about logged buffer starvation, inserted silence or stalled
-primary MPX playback and observed decoder restarts/stops, see the
+For M365 email alerts about logged buffer starvation, inserted silence, decode
+errors, backup file playback or stalled primary MPX playback and observed decoder restarts/stops, see the
 [local MicroMPX watchdog](docs/micrompx-watchdog.md).
 It runs independently on each decoder Pi and uses only the Go standard library.
 Incident notices include a journal cursor export command when journal impact
