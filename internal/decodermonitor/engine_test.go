@@ -851,9 +851,12 @@ func TestEngineDecodeErrorsConfirmWithinBoot(t *testing.T) {
 		p := healthyProbe(now, uint64(i)*1920000)
 		p.Records = records
 		advance(t, &e, &s, p, now)
-		if live := s.Incident.ID != 0 && !s.Incident.Historical; live != (i == 2) || s.Incident.Records != []int{0, 0, 1}[i] {
+		if live := s.Incident.ID != 0 && !s.Incident.Historical; live != (i == 2) || s.Incident.Records != []int64{0, 0, 1}[i] {
 			t.Fatalf("poll %d: live incident %v: %+v", i, live, s.Incident)
 		}
+	}
+	if !s.Incident.LastImpact.Equal(at.Add(20 * time.Second)) {
+		t.Fatalf("an earlier boot's decode error took the live error's place: %+v", s.Incident)
 	}
 }
 
