@@ -205,7 +205,7 @@ func TestEngineRestartWarningAndRecovery(t *testing.T) {
 					t.Fatalf("restart recovered before 15 minutes of progress at %ds", elapsed)
 				}
 			}
-			if s.Incident.ID != 0 || len(s.Outbox) != 2 || !strings.HasPrefix(s.Outbox[1].Subject, "[RECOVERY]") {
+			if s.Incident.ID != 0 || len(s.Outbox) != 2 || !strings.HasPrefix(s.Outbox[1].Subject, "[RECOVERY]") || !strings.Contains(s.Outbox[1].Body, "Decoder restarts or stops: 1\n") {
 				t.Fatalf("restart failed to recover after clean interval: %+v", s)
 			}
 		})
@@ -355,5 +355,33 @@ func TestEngineRestartsOutsideCriticalWindowStayWarning(t *testing.T) {
 	}
 	if pid != 100+3 || s.Incident.Severity != "warning" || len(s.Restarts) != 1 {
 		t.Fatalf("restarts outside the critical window escalated: pid=%d %+v restarts=%v", pid, s.Incident, s.Restarts)
+	}
+}
+
+// The first restart during a critical incident is news; a later one, outside
+// the restart window, only raises the count in the next reminder.
+func TestEngineRestartDuringCriticalIncident(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine()
+	at := time.Now()
+	s.Incident = Incident{ID: s.nextID(), Opened: at, LastNotice: at, Severity: "critical", NoticedSeverity: "critical", Reason: "decoder reported buffer starvation"}
+	pid := 100
+	for elapsed := 0; elapsed <= 930; elapsed += 10 { // restarts at 10 s and at 910 s, when the reminder is due
+		if elapsed == 10 || elapsed == 910 {
+			pid += 100
+		}
+		now := at.Add(seconds(elapsed))
+		p := healthyProbe(now, uint64(elapsed)*192000)
+		p.MainPID, p.PCM.Owner = pid, pid
+		advance(t, &e, &s, p, now)
+		if elapsed == 10 {
+			if got := subjects(&s); len(got) != 1 || !strings.HasPrefix(got[0], "[CRITICAL]") || !strings.Contains(s.Outbox[0].Body, "Decoder restarts or stops: 1\n") {
+				t.Fatalf("first restart not reported at once: %q", got)
+			}
+			s.Outbox = nil
+		}
+	}
+	if got := subjects(&s); len(got) != 1 || !strings.HasPrefix(got[0], "[REMINDER CRITICAL]") || !strings.Contains(s.Outbox[0].Body, "Decoder restarts or stops: 2\n") {
+		t.Fatalf("later restart not in the reminder only: %q", got)
 	}
 }
