@@ -716,7 +716,7 @@ func TestEngineDecodeErrorsAndBackupFileReplay(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = file.Close() }()
-	journal, _, err := parseJournal(file, Bookmark{})
+	journal, _, err := parseJournal(file, Bookmark{}, maxRecords)
 	if err != nil {
 		t.Fatal(err)
 	}
