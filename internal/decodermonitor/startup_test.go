@@ -364,8 +364,7 @@ func TestEngineRestartDuringCriticalIncident(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine()
 	at := time.Now()
-	s.Incident = Incident{ID: 1, Opened: at, LastNotice: at, Severity: "critical", NoticedSeverity: "critical", Reason: "decoder reported buffer starvation"}
-	s.NextID = 1
+	s.Incident = Incident{ID: s.nextID(), Opened: at, LastNotice: at, Severity: "critical", NoticedSeverity: "critical", Reason: "decoder reported buffer starvation"}
 	pid := 100
 	for elapsed := 0; elapsed <= 930; elapsed += 10 { // restarts at 10 s and at 910 s, when the reminder is due
 		if elapsed == 10 || elapsed == 910 {
