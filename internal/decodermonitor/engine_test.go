@@ -837,7 +837,7 @@ func TestEngineEarlierBootRecordIsBackfill(t *testing.T) {
 func TestEngineDecodeErrorsConfirmWithinBoot(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine()
-	at := time.Now()
+	at := time.Now().Truncate(time.Microsecond) // journal precision
 	e.Started = at
 	decode := func(at time.Time, boot string) Record {
 		return Record{TimeUS: at.UnixMicro(), Boot: boot, Message: "error: Undecipherable code encountered"}
