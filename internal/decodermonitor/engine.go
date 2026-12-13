@@ -43,10 +43,9 @@ type Incident struct {
 	Historical         bool      `json:"historical"`
 	Restarts           int       `json:"restarts,omitzero"` // decoder restarts or stops during this incident
 	// What the last notice announced; a difference is news, not a reminder.
-	// The first restart is news; later ones wait for the next reminder.
 	NoticedSeverity   string `json:"noticed_severity"`
 	NoticedHistorical bool   `json:"noticed_historical"`
-	NoticedRestarts   int    `json:"noticed_restarts,omitzero"`
+	RestartNoticed    bool   `json:"restart_noticed,omitzero"`
 }
 
 // Mail carries no credentials and has a stable ID for at-least-once delivery.
@@ -458,7 +457,7 @@ func (e *Engine) notice(s *State, caughtUp bool, now time.Time) error {
 	if i.ID == 0 || (!caughtUp && i.Historical) {
 		return nil
 	}
-	changed := i.LastNotice.IsZero() || i.NoticedSeverity != i.Severity || i.NoticedHistorical != i.Historical || (i.NoticedRestarts == 0 && i.Restarts > 0)
+	changed := i.LastNotice.IsZero() || i.NoticedSeverity != i.Severity || i.NoticedHistorical != i.Historical || (!i.RestartNoticed && i.Restarts > 0)
 	reminder := s.observing() && now.Sub(i.LastNotice) >= seconds(e.Config.ReminderSeconds)
 	if !changed && (!reminder || slices.ContainsFunc(s.Outbox, func(m Mail) bool { return m.IncidentID == i.ID })) {
 		return nil
@@ -480,6 +479,6 @@ func (e *Engine) notice(s *State, caughtUp bool, now time.Time) error {
 	if err := e.enqueue(s, now, "["+label+"] MicroMPX decoder incident", body, i.ID); err != nil {
 		return err
 	}
-	i.LastNotice, i.NoticedSeverity, i.NoticedHistorical, i.NoticedRestarts = now, i.Severity, i.Historical, i.Restarts
+	i.LastNotice, i.NoticedSeverity, i.NoticedHistorical, i.RestartNoticed = now, i.Severity, i.Historical, i.Restarts > 0
 	return nil
 }
