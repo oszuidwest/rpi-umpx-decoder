@@ -1,6 +1,7 @@
 package decodermonitor
 
 import (
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"os"
@@ -860,8 +861,54 @@ func TestEngineDecodeErrorsConfirmWithinBoot(t *testing.T) {
 	}
 }
 
-// A backup start logged before the watchdog started is not live impact, and a
-// polling gap forgets it. A start from before the decoder start does not count.
+// A watchdog restart keeps a backup file that still plays: the resumed journal
+// would hold its stop. On 2026-12-10 it played for 50 minutes after the last
+// other impact. A reboot forgets it, and the new boot's clock starts at zero.
+func TestEngineBackupSurvivesWatchdogRestart(t *testing.T) {
+	t.Parallel()
+	e, s := testEngine(func(c *Config) { c.RecoverySeconds = 60 })
+	at := time.Now()
+	decoderStart := float64(at.Unix()) - 60
+	p := healthyProbe(at, 0)
+	p.Boot, p.ActiveEnterMonotonic = "a", decoderStart
+	p.Records = []Record{backupRecord(at, "Started")}
+	p.Records[0].Boot = p.Boot
+	advance(t, &e, &s, p, at)
+	data, err := jsonv2.Marshal(s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s = State{}
+	if err := jsonv2.Unmarshal(data, &s, jsonv2.RejectUnknownMembers(true)); err != nil {
+		t.Fatal(err)
+	}
+	for i := 3; i <= 12; i++ {
+		at := at.Add(time.Duration(i) * 10 * time.Second)
+		p := healthyProbe(at, uint64(i)*1920000)
+		p.Boot, p.ActiveEnterMonotonic = "a", decoderStart
+		advance(t, &e, &s, p, at)
+	}
+	if !s.Backup || slices.ContainsFunc(subjects(&s), func(subject string) bool { return strings.HasPrefix(subject, "[RECOVERY]") }) {
+		t.Fatalf("a watchdog restart forgot the backup file: %q", subjects(&s))
+	}
+	at = at.Add(time.Hour)
+	p = healthyProbe(at, 0)
+	p.Boot = "b"
+	advance(t, &e, &s, p, at)
+	if s.Backup {
+		t.Fatal("a reboot kept the backup file playing")
+	}
+	at = at.Add(10 * time.Second)
+	p = healthyProbe(at, 1920000)
+	p.Boot, p.Records = "b", []Record{{Boot: "b", TimeUS: at.UnixMicro(), Monotonic: 30, Message: "info: Started backup file player"}}
+	advance(t, &e, &s, p, at)
+	if !s.Backup {
+		t.Fatal("a backup start after a reboot was ignored")
+	}
+}
+
+// A backup start logged before the watchdog started is not live impact. A
+// journal gap keeps it, and an older stop does not end it.
 func TestEngineBacklogBackupStartIsNotLive(t *testing.T) {
 	t.Parallel()
 	e, s := testEngine()
@@ -877,10 +924,10 @@ func TestEngineBacklogBackupStartIsNotLive(t *testing.T) {
 	}
 	at = at.Add(time.Minute)
 	p = healthyProbe(at, 1920000)
-	p.ActiveEnterMonotonic, p.CaughtUp = decoderStart, false
-	p.Records = []Record{backupRecord(at.Add(-3*time.Hour), "Started")}
+	p.ActiveEnterMonotonic, p.CaughtUp, p.Gap = decoderStart, false, true
+	p.Records = []Record{backupRecord(at.Add(-3*time.Hour), "Stopped")}
 	advance(t, &e, &s, p, at)
-	if s.Backup || !s.Incident.Historical {
-		t.Fatalf("a polling gap kept the backup file playing: %+v", s.Incident)
+	if !s.Backup || !s.Incident.Historical {
+		t.Fatalf("a journal gap or a stop from before the decoder start ended the backup file: %+v", s.Incident)
 	}
 }

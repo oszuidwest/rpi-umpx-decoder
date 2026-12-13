@@ -92,9 +92,10 @@ type State struct {
 	LastPID         int         `json:"-"`
 	Stalled         int         `json:"-"`
 	ExplicitFaults  int         `json:"-"`
-	DecodeErrors    bool        `json:"-"` // the previous poll had decode errors
-	Backup          bool        `json:"-"` // the decoder is playing its backup file
-	BackupAt        float64     `json:"-"` // CLOCK_MONOTONIC of the newest backup start, stop or decoder start
+	DecodeErrors    bool        `json:"-"`                  // the previous poll had decode errors
+	Backup          bool        `json:"backup,omitzero"`    // the decoder is playing its backup file
+	BackupAt        float64     `json:"backup_at,omitzero"` // CLOCK_MONOTONIC of the newest backup start, stop or decoder start
+	BackupBoot      string      `json:"backup_boot,omitzero"`
 	NotHealthySince time.Time   `json:"-"`
 	Restarts        []time.Time `json:"-"` // observed decoder restarts within critical_window_seconds
 	Recent          []time.Time `json:"recent"`
@@ -176,7 +177,6 @@ func (e *Engine) Step(s *State, p *Probe, now time.Time) error {
 		// A restart, a polling gap or Failed starts a fresh session. Its
 		// recovery clock restarts too, because impact or unknown always runs.
 		s.Stalled, s.ExplicitFaults, s.DecodeErrors, s.NotHealthySince = 0, 0, false, time.Time{}
-		s.Backup, s.BackupAt = false, 0
 	}
 	e.observeService(s, p, now, continuous)
 	p.Reason = p.unknownReason()
@@ -341,6 +341,11 @@ func (s *State) backupEvent(at float64, playing bool) {
 }
 
 func (e *Engine) records(s *State, p *Probe, now time.Time) {
+	// The backup state survives a restart or gap: the resumed journal still
+	// holds a stop logged meanwhile. Another boot has its own monotonic clock.
+	if s.BackupBoot != p.Boot {
+		s.BackupBoot, s.Backup, s.BackupAt = p.Boot, false, 0
+	}
 	if p.Active != "unknown" && p.ActiveEnterMonotonic > s.BackupAt {
 		// A decoder start ends a backup file logged before it. A journal record
 		// wins a tie, so polling an unchanged activation keeps its state.
